@@ -1,0 +1,13 @@
+target/
+*.class
+*.log
+logs/
+.idea/
+*.iml
+.vscode/
+.env
+infra/.env
+*.p12
+*.jks
+!infra/**/truststore-*.jks
+.DS_Store

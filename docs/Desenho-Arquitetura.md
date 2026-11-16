@@ -40,7 +40,7 @@ publica o que lhe acontece e os outros mantêm a sua própria vista dos dados."*
 | CQRS nos recursos de domínio (aircraft/maintenance, airports/routes, flight ops) | Lado de escrita (PostgreSQL) e de leitura (MongoDB) separados em cada serviço; leitura atualizada só por eventos | §5 |
 | AMQP + message broker entre serviços | RabbitMQ (cluster de 3 nós), eventos e comandos | §6 |
 | Endpoints externos continuam HTTP REST | `/api/v1/...` (+ `/api/v2/unicorns`), OpenAPI | §8 |
-| Database-per-Service (BD dedicada por **instância**) | Cada instância tem o seu PostgreSQL, MongoDB e Redis | §4 |
+| Database-per-Service (BD dedicada por **instância**) | Cada instância tem o seu PostgreSQL e MongoDB (e o seu Redis, para dados temporários) | §4 |
 | ≥ 2 instâncias de cada serviço | 2 instâncias (r1, r2) de cada um dos 6 serviços | §4 |
 | Testes de integração Postman, incluindo `/api/v2/unicorns` | Coleção Postman + mock server; unicorns é uma projeção do lado de leitura | §8, §10 |
 | Documentar decisões, modelo de consistência, padrões de comunicação, tolerância a falhas | Este documento + `docs/` + C4/C4+1 | §7, §9 |
@@ -93,7 +93,7 @@ Por **instância** `x ∈ {1,2}` de cada serviço `N`:
 | `<svc>-r<x>` | Aplicação Spring Boot | `80Nx` |
 | `pg-<svc>-r<x>` | PostgreSQL — modelo de **escrita**, outbox, inbox, cópias de referência | `54Nx` |
 | `mongo-<svc>-r<x>` | MongoDB — modelo de **leitura** (projeções) | `270Nx` |
-| `redis-<svc>-r<x>` | Redis — cache do lado de leitura | `63Nx` |
+| `redis-<svc>-r<x>` | Redis — estado dos comandos (com TTL) e cache das vistas que dependem da hora atual (§5.4) | `63Nx` |
 
 Partilhado:
 
@@ -117,7 +117,7 @@ caminho dos pedidos**: se cair, o sistema continua a funcionar (não é um SPOF)
      ┌─────────────────┼───────────────────────────────────────────┐
      ▼                 ▼                                           ▼
  aircraft-r1/r2   airports-r1/r2   routes-r1/r2   maintenance-r1/r2   flightops-r1/r2   auth-r1/r2
-  │  │   │          (cada instância: PostgreSQL escrita · MongoDB leitura · Redis cache)
+  │  │   │          (cada instância: PostgreSQL escrita · MongoDB leitura · Redis temporário)
   │  │   │
   └──┴───┴──── AMQP ────►  ┌──────────────────────────────────┐
                            │ RabbitMQ cluster (3 nós, quorum) │
@@ -155,7 +155,6 @@ independentes: cada lado tem a sua BD e nenhum chama o outro.
   `flightops-qry-r1/r2`). Não é só para a demonstração: é o serviço com mais leituras (pesquisa de voos,
   estatísticas, e é a origem dos eventos que alimentam projeções noutros serviços), por isso é onde a escala
   independente faz sentido. Os restantes correm em `all`, porque separá-los duplicava as JVMs sem ganho real.
-- Um perfil do Compose (`split-all`) arranca **todos** os serviços separados, para mostrar que é só configuração.
 
 O argumento para a defesa: *"a separação é uma decisão de implantação, não de código"*.
 
@@ -183,8 +182,9 @@ Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instâ
   **Mesmo quando quem recebe é a dona, o comando passa pela fila**: assim há um único ponto de serialização por
   agregado, e os comandos em espera não são ultrapassados.
 - **Estado do comando:** a dona publica `<svc>.command.completed` / `<svc>.command.rejected` (com o `commandId`) em
-  `aisafe.events`; o lado de leitura de **todas** as instâncias guarda esse estado, por isso
-  `GET .../commands/{commandId}` funciona em qualquer instância.
+  `aisafe.events`; o lado de leitura de **todas** as instâncias guarda esse estado **no seu Redis, com TTL**
+  (proposta: 15 min), por isso `GET .../commands/{commandId}` funciona em qualquer instância. Passado o TTL, o
+  estado desaparece sozinho (`404`): é informação temporária que não deve acumular-se no Mongo.
 - **Resposta HTTP:** a instância que recebeu espera pela resposta até um prazo curto (proposta: 2 s).
   - Responde a tempo → `201`/`200`/`4xx` normal.
   - Não responde (dona em baixo ou lenta) → `202 Accepted` com `Location` para o estado do comando
@@ -195,8 +195,17 @@ Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instâ
 ### 5.4 Lado de leitura
 - **Projeções em MongoDB**, uma coleção por vista, já desnormalizadas para a consulta (sem *joins*).
 - Atualizadas por consumidores de eventos (próprios e de outros serviços).
-- **Redis como cache** (proposta) das consultas caras (estatísticas, relatórios, unicorns): *cache-aside* com
-  **invalidação por eventos**, ou seja, o projetor apaga a entrada quando chega um evento que a altera.
+- **Redis só onde tem justificação forte** (não é uma cache genérica por cima do Mongo: as projeções já são vistas
+  preparadas para a consulta, e uma cache aí quase não ganharia nada):
+  1. **Estado dos comandos** (§5.3): dados chave→valor temporários com TTL.
+  2. **Vistas que dependem da hora atual**, que não podem ser só uma projeção porque o resultado muda com o
+     tempo mesmo sem chegar nenhum evento. Exemplos: `/api/v2/unicorns` ("manutenção em atraso") e os alertas de
+     manutenção (US222, que no A1 já eram calculados no pedido). São calculadas na leitura a partir das projeções
+     do Mongo e guardadas no Redis com **TTL curto** (proposta: 30 s), **mais invalidação por evento** (o projetor
+     apaga a entrada quando chega um evento que a altera).
+  - As estatísticas (por aeronave, rota, aeroporto) são projeções puras, por isso **não** têm cache.
+- O Redis existe nas instâncias que fazem leitura (modo `query` ou `all`) dos serviços de domínio. Se o Redis
+  cair, nada se perde: o estado dos comandos volta a ser `404` e as vistas calculam-se sem cache.
 - Respostas de leitura levam um cabeçalho com a posição da projeção (proposta: `X-Projection-Version`), para se ver
   na demonstração que a leitura pode estar ligeiramente atrasada.
 
@@ -391,7 +400,7 @@ Cada cenário fica documentado (`docs/Tolerancia-a-Falhas.md`, como no A1) com o
 | Quorum queues + cluster de 3 nós | O broker não pode ser SPOF | Filas duráveis sim; quorum é extra |
 | PostgreSQL | Escrita transacional (ACID), outbox, inbox, event store | Sim (T6) |
 | MongoDB | Vistas de leitura desnormalizadas (polyglot persistence) | MongoDB citado (T6); uso em CQRS é aplicação nossa |
-| Redis | Cache das consultas caras, invalidada por eventos | Sim (T6, T9) |
+| Redis | Dados temporários com TTL (estado dos comandos) e cache das vistas dependentes da hora (unicorns, alertas) | Sim (T6, T9) |
 | Transactional Outbox / Inbox | Não perder nem duplicar efeitos entre a BD e o broker | Idempotência sim (T6, T8); outbox é extra |
 | Event Sourcing | Auditoria e histórico dos registos de manutenção | Sim (T6, T8) |
 | Saga (coreografia) | Consistência entre Maintenance e Aircraft sem 2PC | Sim (T7, T8) |
@@ -406,6 +415,7 @@ Cada cenário fica documentado (`docs/Tolerancia-a-Falhas.md`, como no A1) com o
 - Orquestração (Temporal/Camunda) vs coreografia.
 - gRPC para comunicação interna (não usado: o enunciado obriga a AMQP).
 - CDC com Debezium vs outbox por *polling*.
+- Índices TTL do MongoDB em vez de Redis para o estado dos comandos (funciona, mas mistura dados temporários com as projeções).
 - Separar escrita/leitura em processos (§5.2).
 
 ---

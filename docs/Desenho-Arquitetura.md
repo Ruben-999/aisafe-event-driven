@@ -147,8 +147,16 @@ num portátil pesa muito e não acrescenta nada de novo à demonstração.
 
 **Decisão (proposta):** uma aplicação por serviço, com **papel configurável**:
 `AISAFE_ROLE=command | query | all` (por omissão `all`). Dentro da aplicação, os pacotes `command/` e `query/` são
-independentes: cada lado tem a sua BD e nenhum chama o outro. Na demonstração, **o Flight Ops corre separado**
-(`flightops-cmd-r1/r2` + `flightops-qry-r1/r2`) para provar a escala independente; os restantes correm em `all`.
+independentes: cada lado tem a sua BD e nenhum chama o outro.
+
+- **Todos os serviços de domínio têm CQRS completo no código**, e qualquer um pode correr separado só com
+  configuração.
+- **Na implantação normal**, o **Flight Ops corre sempre separado** (`flightops-cmd-r1/r2` +
+  `flightops-qry-r1/r2`). Não é só para a demonstração: é o serviço com mais leituras (pesquisa de voos,
+  estatísticas, e é a origem dos eventos que alimentam projeções noutros serviços), por isso é onde a escala
+  independente faz sentido. Os restantes correm em `all`, porque separá-los duplicava as JVMs sem ganho real.
+- Um perfil do Compose (`split-all`) arranca **todos** os serviços separados, para mostrar que é só configuração.
+
 O argumento para a defesa: *"a separação é uma decisão de implantação, não de código"*.
 
 ### 5.3 Lado de escrita: quem é dono de cada agregado
@@ -438,17 +446,27 @@ e o Pact garante que batem certo.
 ---
 
 ## 14. Divisão do trabalho
-A combinar no grupo. Sugestão de corte vertical (cada um fica com serviços inteiros, o que ajuda na avaliação
-individual):
+O Ruben começa e lidera, por isso fica com a base comum (de que todos dependem) e com o fluxo central do sistema
+(Aircraft → Maintenance/Saga → Flight Ops). Assim não fica à espera de ninguém. Cada pessoa fica com serviços
+inteiros, o que ajuda na avaliação individual.
 
-| Pessoa | Serviços | Padrão de destaque |
+**Fase 0 — base (Ruben, primeiro; os outros só começam os seus serviços depois disto):**
+- Agregador Maven, cópia dos 6 serviços do A1 para o novo repositório, já sem a parte síncrona entre serviços.
+- `aisafe-messaging`: envelope, outbox + relay, inbox, retry/DLQ, request-reply, propagação de trace.
+- `infra/docker-compose.yml`: cluster RabbitMQ de 3 nós, PostgreSQL/MongoDB/Redis por instância, perfis.
+- **Catálogo de eventos** (`docs/Eventos.md`): nome, routing key e payload de cada evento publicado. Com isto
+  definido, cada um pode consumir eventos de serviços que ainda não estão feitos (testando com eventos de exemplo).
+- Um serviço de referência feito de ponta a ponta (o Aircraft), que serve de modelo para os outros.
+
+**Depois, em paralelo:**
+
+| Pessoa | Trabalho | Padrões de destaque |
 |---|---|---|
-| A | Maintenance + Aircraft (incl. unicorns) | Event Sourcing, Saga |
-| B | Flight Ops + Routes | CQRS separado em processos, cópias locais, estatísticas como projeções |
-| C | Airports + Auth + infraestrutura | Cluster RabbitMQ, observabilidade, Compose |
+| **Ruben** | Fase 0 · **Aircraft** (incl. `/api/v2/unicorns`) · **Maintenance** · **Flight Ops** | Outbox/inbox, Event Sourcing, Saga por coreografia, CQRS separado em processos, estatísticas como projeções |
+| **Tomás** | **Airports** · **Routes** · testes de contrato **Pact** | Cópias locais (Routes ← Airports), projeções, contratos de eventos |
+| **Nunu** | **Auth** (replicação por eventos) · **observabilidade** (OTel/Jaeger, Prometheus/Grafana, dashboards) · **coleção Postman** · diagramas **C4/C4+1** | Tracing através do broker, métricas das filas, cenários de tolerância a falhas |
 
-`aisafe-messaging` deve estar feito **primeiro** (dia 1–2), porque todos dependem dele. Proposta: a pessoa C faz o
-esqueleto e os outros revêem.
+O Ruben revê as integrações (eventos entre serviços) antes de cada merge para a `main`.
 
 ---
 

@@ -149,16 +149,34 @@ public class AisafeMessagingAutoConfiguration {
 
     // ---------------------------------------------------------------------------------------------- estado dos comandos
 
-    @Bean
-    @ConditionalOnMissingBean
-    CommandStatusStore aisafeCommandStatusStore(MessagingProperties props, ObjectProvider<StringRedisTemplate> redis,
-                                                ObjectMapper json, org.springframework.core.env.Environment env) {
-        boolean querySide = props.role().hasQuerySide();
-        StringRedisTemplate template = redis.getIfAvailable();
-        if (querySide && template != null && !"false".equals(env.getProperty("aisafe.messaging.redis-enabled"))) {
-            return new RedisCommandStatusStore(template, json, props.commandStatusTtl());
+    /** Com o Redis no classpath: estado dos comandos no Redis desta instância (só no lado de leitura). */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.data.redis.core.StringRedisTemplate")
+    static class RedisStatusStore {
+
+        @Bean
+        @ConditionalOnMissingBean
+        CommandStatusStore aisafeCommandStatusStore(MessagingProperties props, ObjectProvider<StringRedisTemplate> redis,
+                                                    ObjectMapper json, org.springframework.core.env.Environment env) {
+            StringRedisTemplate template = redis.getIfAvailable();
+            if (props.role().hasQuerySide() && template != null
+                    && !"false".equals(env.getProperty("aisafe.messaging.redis-enabled"))) {
+                return new RedisCommandStatusStore(template, json, props.commandStatusTtl());
+            }
+            return new CommandStatusStore.InMemory(props.commandStatusTtl());
         }
-        return new CommandStatusStore.InMemory(props.commandStatusTtl());
+    }
+
+    /** Sem Redis (ex. Auth, instâncias só de escrita): estado dos comandos em memória, com o mesmo prazo. */
+    @Configuration(proxyBeanMethods = false)
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass("org.springframework.data.redis.core.StringRedisTemplate")
+    static class InMemoryStatusStore {
+
+        @Bean
+        @ConditionalOnMissingBean
+        CommandStatusStore aisafeCommandStatusStore(MessagingProperties props) {
+            return new CommandStatusStore.InMemory(props.commandStatusTtl());
+        }
     }
 
     @Bean

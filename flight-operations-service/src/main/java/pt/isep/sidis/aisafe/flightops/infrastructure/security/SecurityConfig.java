@@ -43,7 +43,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/admin/events/replay").hasRole("ADMIN")      // reconstruir projeções (§5.5)
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         // Voos (US212, US213) — como no monólito, só o ATCC
+                        .requestMatchers(HttpMethod.GET, "/api/v1/commands/*").authenticated()                     // estado de um comando (202)
                         .requestMatchers(HttpMethod.POST, "/api/v1/scheduled-flights").hasRole(ATCC)
+                        .requestMatchers(HttpMethod.PATCH, "/api/v1/scheduled-flights/*/status").hasRole(ATCC)
                         // Contratos de estatísticas: Aircraft (US204/206), Maintenance (US222), Routes (US214)
                         .requestMatchers(HttpMethod.GET, "/api/v1/scheduled-flights/stats/**").hasAnyRole(ATCC, BO)
                         .requestMatchers(HttpMethod.GET, "/api/v1/scheduled-flights", "/api/v1/scheduled-flights/*").hasRole(ATCC)

@@ -84,6 +84,25 @@ public class ScheduledFlight {
         return new ScheduledFlight(id, aircraftRegistration, aircraftModel, route, schedule, Instant.EPOCH, homeReplica);
     }
 
+    /**
+     * Muda o estado do voo. COMPLETED e CANCELED são finais; um voo IN_FLIGHT só pode terminar (COMPLETED).
+     *
+     * @throws FlightConflictException se a transição não for permitida (409)
+     */
+    public void changeStatus(FlightStatus newStatus) {
+        if (newStatus == null) throw new IllegalArgumentException("New status is required.");
+        if (newStatus == status) throw new FlightConflictException("Flight " + id + " is already " + status + ".");
+        boolean allowed = switch (status) {
+            case SCHEDULED, DELAYED -> true;
+            case IN_FLIGHT -> newStatus == FlightStatus.COMPLETED;
+            case COMPLETED, CANCELED -> false;
+        };
+        if (!allowed) {
+            throw new FlightConflictException("Flight " + id + " cannot change from " + status + " to " + newStatus + ".");
+        }
+        this.status = newStatus;
+    }
+
     public LocalDateTime departure() {
         return schedule.departure();
     }

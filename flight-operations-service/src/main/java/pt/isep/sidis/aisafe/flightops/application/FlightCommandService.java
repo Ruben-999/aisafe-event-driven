@@ -3,11 +3,14 @@ package pt.isep.sidis.aisafe.flightops.application;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnCommandSide;
+import pt.isep.sidis.aisafe.messaging.events.EventPublisher;
 import org.springframework.transaction.annotation.Transactional;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.AircraftInfo;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.AircraftModelInfo;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.AirportInfo;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.RouteInfo;
+import pt.isep.sidis.aisafe.flightops.command.FlightEvents;
 import pt.isep.sidis.aisafe.flightops.domain.*;
 import pt.isep.sidis.aisafe.flightops.infrastructure.InstanceProperties;
 
@@ -31,6 +34,7 @@ import java.time.LocalTime;
  * </ol>
  */
 @Service
+@ConditionalOnCommandSide
 public class FlightCommandService {
 
     private static final Logger log = LoggerFactory.getLogger(FlightCommandService.class);
@@ -39,13 +43,15 @@ public class FlightCommandService {
 
     private final ScheduledFlightRepository repository;
     private final FlightReferenceData others;
+    private final EventPublisher events;
     private final Clock clock;
     private final String replicaId;
 
-    public FlightCommandService(ScheduledFlightRepository repository, FlightReferenceData others, Clock clock,
+    public FlightCommandService(ScheduledFlightRepository repository, FlightReferenceData others, EventPublisher events, Clock clock,
                                 InstanceProperties replica) {
         this.repository = repository;
         this.others = others;
+        this.events = events;
         this.clock = clock;
         this.replicaId = replica.id();
     }
@@ -81,11 +87,30 @@ public class FlightCommandService {
         LocalDateTime arrival = departure.plusMinutes(snapshot.estimatedFlightTimeMinutes());
         checkOverlap(registration, departure, arrival);
 
-        ScheduledFlight saved = repository.save(ScheduledFlight.schedule(registration, aircraft.modelName(), snapshot,
+        ScheduledFlight saved = repository.saveAndFlush(ScheduledFlight.schedule(registration, aircraft.modelName(), snapshot,
                 schedule, clock.instant(), replicaId));
         log.info("Scheduled flight {}: {} on {}→{} at {} stored on {}", saved.getId(), registration,
                 snapshot.originIata(), snapshot.destinationIata(), departure, replicaId);
-        return FlightView.of(saved);
+        return publish(FlightEvents.SCHEDULED, saved);
+    }
+
+    public record ChangeStatus(String flightId, String status) {}
+
+    /** Muda o estado de um voo guardado nesta instância (a dona da matrícula) e publica o evento. */
+    @Transactional
+    public FlightView changeStatus(ChangeStatus cmd) {
+        FlightStatus status = FlightStatus.parse(cmd.status());
+        ScheduledFlight flight = repository.findById(FlightQueryService.validId(cmd.flightId()))
+                .orElseThrow(() -> new NotFoundException("Scheduled flight '" + cmd.flightId() + "'", java.util.List.of()));
+        flight.changeStatus(status);
+        return publish(FlightEvents.STATUS_CHANGED, repository.saveAndFlush(flight));
+    }
+
+    /** Publica o estado completo do voo pela outbox (mesma transação). */
+    public FlightView publish(String eventType, ScheduledFlight flight) {
+        FlightView view = FlightView.of(flight);
+        events.publish(eventType, view.id(), view.version(), view);
+        return view;
     }
 
     private static void checkRequirements(String registration, AircraftInfo aircraft, AircraftModelInfo model, RouteInfo route) {

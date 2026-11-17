@@ -21,6 +21,9 @@ import pt.isep.sidis.aisafe.flightops.domain.FlightConflictException;
 import pt.isep.sidis.aisafe.flightops.domain.NotFoundException;
 import pt.isep.sidis.aisafe.flightops.domain.RequirementsNotMetException;
 
+import pt.isep.sidis.aisafe.messaging.commands.CommandRejectedException;
+import pt.isep.sidis.aisafe.messaging.commands.MessagingUnavailableException;
+
 import java.util.stream.Collectors;
 
 /** Converte exceções em respostas RFC 9457 (ProblemDetail) com o código HTTP adequado. */
@@ -28,6 +31,18 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** A dona recusou o comando: o mesmo código que a escrita síncrona daria. */
+    @ExceptionHandler(CommandRejectedException.class)
+    public ProblemDetail commandRejected(CommandRejectedException e) {
+        HttpStatus status = HttpStatus.resolve(e.httpStatus());
+        return problem(status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status, e.getMessage());
+    }
+
+    @ExceptionHandler(MessagingUnavailableException.class)
+    public ProblemDetail messagingUnavailable(MessagingUnavailableException e) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "The message broker is unavailable. Please retry later.");
+    }
 
     @ExceptionHandler(NotFoundException.class)
     public ProblemDetail notFound(NotFoundException e) {

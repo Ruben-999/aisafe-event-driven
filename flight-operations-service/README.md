@@ -1,5 +1,32 @@
-# Componente Flight Operations — AISafe distribuído
+# Flight Ops — AISafe A2 (CQRS com escrita e leitura em processos separados)
 
+O Flight Ops corre **sempre separado** (Desenho §5.2): o mesmo JAR arranca como
+
+| Processo | Papel | BD | Serve |
+|---|---|---|---|
+| `flightops-cmd-r1/r2` (8061/8062) | `command` | PostgreSQL | `POST /api/v1/scheduled-flights`, `PATCH .../{id}/status` |
+| `flightops-qry-r1/r2` (8063/8064) | `query` | MongoDB + Redis | `GET` voos, voos por aeronave, estatísticas, `GET /api/v1/commands/{id}` |
+
+- **Escrita:** US212 é validado só com **cópias locais** dos dados de Aircraft, Routes e Airports (`fo_aircraft_ref`,
+  `fo_model_ref`, `fo_route_ref`, `fo_airport_ref`), alimentadas pelos eventos deles — no A1 eram 4 GETs síncronos.
+  Dona = hash da matrícula: todos os voos de uma aeronave estão na mesma instância e a sobreposição é local.
+  Cada voo publica `flightops.flight.scheduled|status-changed` pela outbox.
+- **Leitura:** projeção `flight_view` em MongoDB com os voos de todas as instâncias de escrita.
+
+```powershell
+.\scripts\run.ps1 -Service flightops -Replica 1 -Role command   # 8061
+.\scripts\run.ps1 -Service flightops -Replica 1 -Role query     # 8063
+```
+
+**Verificado no sistema real (2026-11-17):** voo pedido à cmd-r2 → executado pela cmd-r1 (`X-Command-Owner`) → lido nas
+qry-r1/r2 (`X-Served-By`); cmd-r1 parada → 202 + PENDING, leituras continuam; cmd-r1 volta → DONE. As rotas e os
+aeroportos foram publicados a partir do contrato (`contracts/examples`), porque o Routes e o Airports ainda não publicam.
+
+Testes: `FlightOpsCqrsIntegrationTest` (Testcontainers; os outros serviços simulados por eventos) e `ScheduledFlightTest`.
+
+---
+
+# (A1) 
 Voos agendados: atribuir uma aeronave a uma rota numa data/hora (US212) e ver os voos de uma aeronave (US213), mais
 os **contratos de estatísticas** que substituem os JOINs do monólito com `ScheduledFlight` (Aircraft US204/US206,
 Routes US214, alertas do Maintenance US222). Voos **particionados por réplica** (chave = id, UUID), com GET

@@ -7,6 +7,7 @@ import org.springframework.hateoas.EntityModel;
 import org.springframework.hateoas.PagedModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
 import org.springframework.web.bind.annotation.*;
 import pt.isep.sidis.aisafe.flightops.api.dto.FlightDtos.CreateFlightRequest;
 import pt.isep.sidis.aisafe.flightops.application.*;
@@ -19,44 +20,30 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Scheduled flights", description = "US212, US213 and flight statistics for Aircraft, Routes and Maintenance")
 @RestController
+@ConditionalOnQuerySide
 @RequestMapping("/api/v1/scheduled-flights")
 public class ScheduledFlightController {
 
     private static final int MAX_PAGE_SIZE = 100;
 
-    private final FlightCommandService commands;
     private final FlightQueryService queries;
     private final FlightStatsService stats;
-    private final FlightReferenceData others;
 
-    public ScheduledFlightController(FlightCommandService commands, FlightQueryService queries, FlightStatsService stats,
-                                     FlightReferenceData others) {
-        this.commands = commands;
+    public ScheduledFlightController(FlightQueryService queries, FlightStatsService stats) {
         this.queries = queries;
         this.stats = stats;
-        this.others = others;
     }
 
-    @Operation(summary = "US212 — assign an aircraft to a route for a date/time (checks Aircraft, Routes, Airports and overlaps on every shard)")
-    @PostMapping
-    public ResponseEntity<EntityModel<FlightView>> create(@Valid @RequestBody CreateFlightRequest req) {
-        FlightView flight = commands.create(new FlightCommandService.CreateFlight(req.aircraftRegistration(),
-                req.routeId(), req.date(), req.time()));
-        EntityModel<FlightView> body = toModel(flight);
-        return ResponseEntity.status(HttpStatus.CREATED).location(body.getRequiredLink("self").toUri())
-                .header(ReplicaHeaders.SERVED_BY, flight.homeReplica())
-                .body(body);
-    }
-
-    @Operation(summary = "Scheduled flight by id (forwarded to peers if not stored here)")
+    @Operation(summary = "Scheduled flight by id (read model, flightops-qry)")
     @GetMapping("/{id}")
     public ResponseEntity<EntityModel<FlightView>> get(@PathVariable String id) {
         Aggregated<FlightView> result = queries.find(id);
         return ReplicaHeaders.apply(ResponseEntity.ok(), result).eTag("\"" + result.value().version() + "\"")
+                .header(ReplicaHeaders.PROJECTION_VERSION, String.valueOf(result.value().version()))
                 .body(toModel(result.value()));
     }
 
-    @Operation(summary = "US213 — scheduled flights of an aircraft, all shards, by departure (paginated)")
+    @Operation(summary = "US213 — scheduled flights of an aircraft, by departure (paginated)")
     @GetMapping
     public ResponseEntity<PagedModel<EntityModel<FlightView>>> byAircraft(@RequestParam String aircraft,
                                                                           @RequestParam(defaultValue = "0") int page,
@@ -65,13 +52,6 @@ public class ScheduledFlightController {
             throw new IllegalArgumentException("page must be ≥ 0 and size between 1 and " + MAX_PAGE_SIZE + ".");
         }
         String registration = aircraft.trim().toUpperCase();
-        try {
-            if (others.findAircraft(registration).isEmpty()) {
-                throw new UnknownReferenceException("Aircraft not found: " + registration);
-            }
-        } catch (DependencyUnavailableException e) {
-            // Leitura: sem o Aircraft responde-se na mesma com os voos encontrados (disponibilidade).
-        }
         Aggregated<List<FlightView>> result = queries.byAircraft(registration);
         List<FlightView> all = result.value();
         int from = Math.min(page * size, all.size());

@@ -161,6 +161,11 @@ independentes: cada lado tem a sua BD e nenhum chama o outro.
 
 O argumento para a defesa: *"a separação é uma decisão de implantação, não de código"*.
 
+**Verificado (2026-11-17):** `flightops-cmd-r1/r2` (só PostgreSQL) + `flightops-qry-r1/r2` (só MongoDB + Redis). Um voo
+pedido à cmd-r2 é executado pela dona cmd-r1 e lido nas duas qry; com a cmd-r1 parada, o pedido dá 202 e as leituras
+continuam nas qry; quando a cmd-r1 volta o comando é aplicado e o estado `DONE` aparece nas qry. As instâncias `cmd`
+encontram a dona de um voo existente por um índice local voo → matrícula (não têm lado de leitura).
+
 ### 5.3 Lado de escrita: quem é dono de cada agregado
 Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instância dona** (como no A1).
 
@@ -366,7 +371,9 @@ eventos `auth.user.*` com *last-writer-wins* (`updatedAt`, desempate por instân
   - Devolve o "humor" de cada avião em JSON, por exemplo `{ "registration": "CS-TUA", "mood": "GRUMPY", "reasons": [...] }`.
   - É `v2` porque é uma vista nova sobre recursos que já existem: exemplo de evolução sem partir a `v1`.
   - Na Postman: **mock server** com o contrato (o pedido do enunciado) **e** o endpoint real, com testes iguais nos dois.
-  - Regras do humor: ao critério de quem implementa; devem ser simples e estar documentadas.
+  - Regras do humor (implementadas): SLEEPY (INACTIVE) → GRUMPY (em manutenção ou sem manutenção concluída há 30
+    dias) → EXCITED (IN_FLIGHT) → TIRED (≥ 3 voos nas próximas 24 h) → HAPPY. Calculado na leitura e guardado 30 s no
+    Redis, porque depende da hora. Contrato e exemplo real em `docs/Eventos.md` e `contracts/examples/api-v2-unicorns.json`.
 - **Pact** (testes de contrato), proposta:
   - *Message pacts* para os eventos: o consumidor (ex. Flight Ops) declara o que espera de `aircraft.status-changed`
     e o produtor (Aircraft) verifica.

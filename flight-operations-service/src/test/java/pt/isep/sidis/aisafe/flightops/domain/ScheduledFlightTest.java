@@ -55,4 +55,19 @@ class ScheduledFlightTest {
         assertThat(FlightStatus.CANCELED.occupiesAircraft()).isFalse();
         assertThat(FlightStatus.DELAYED.occupiesAircraft()).isTrue();
     }
+
+    @Test
+    void statusTransitions() {
+        ScheduledFlight f = flight("08:00", 55);
+        f.changeStatus(FlightStatus.DELAYED);
+        f.changeStatus(FlightStatus.IN_FLIGHT);
+        assertThatThrownBy(() -> f.changeStatus(FlightStatus.SCHEDULED)).isInstanceOf(FlightConflictException.class);
+        f.changeStatus(FlightStatus.COMPLETED);
+        assertThatThrownBy(() -> f.changeStatus(FlightStatus.CANCELED)).isInstanceOf(FlightConflictException.class);
+
+        ScheduledFlight canceled = flight("12:00", 55);
+        canceled.changeStatus(FlightStatus.CANCELED);
+        assertThat(canceled.overlaps(at("12:00"), at("12:30"))).isFalse(); // cancelado já não ocupa a aeronave
+        assertThatThrownBy(() -> FlightStatus.parse("LANDED")).isInstanceOf(IllegalArgumentException.class);
+    }
 }

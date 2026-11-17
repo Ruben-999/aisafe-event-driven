@@ -22,6 +22,12 @@
     </properties>
 
     <dependencies>
+        <!-- Infraestrutura de mensagens partilhada (outbox, inbox, comandos, retry/DLQ) — ver aisafe-messaging/README.md -->
+        <dependency>
+            <groupId>pt.isep.sidis.aisafe</groupId>
+            <artifactId>aisafe-messaging</artifactId>
+            <version>0.1.0-SNAPSHOT</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>

@@ -47,6 +47,11 @@ public class OutboxRelay {
         return published;
     }
 
+    /** Volta a publicar uma mensagem já publicada (reconstrução de projeções). */
+    public boolean republish(Outbox.Entry entry) {
+        return publish(entry);
+    }
+
     private boolean publish(Outbox.Entry entry) {
         Message message = MessageBuilder.withBody(entry.body().getBytes(StandardCharsets.UTF_8))
                 .setContentType(MessageProperties.CONTENT_TYPE_JSON)

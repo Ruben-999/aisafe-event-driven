@@ -42,6 +42,7 @@ public class SecurityConfig {
                         // reencaminhamento não pode cair no denyAll(), senão o cliente recebe 401 em vez de 403.
                         .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.FORWARD).permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/admin/events/replay").hasRole("ADMIN")      // reconstruir projeções (§5.5)
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         // Registos (US115a, US119, US217) — o monólito pedia o papel inexistente MAINTENANCE_MANAGER no GET por id
                         .requestMatchers(HttpMethod.GET, "/api/v1/commands/*").authenticated()                     // estado de um comando (202)

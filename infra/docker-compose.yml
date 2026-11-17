@@ -18,7 +18,13 @@
 #   app 80Nx · PostgreSQL 54Nx · MongoDB 270Nx · Redis 63Nx
 #   Flight Ops corre com escrita e leitura separadas: cmd-r1/r2 → PostgreSQL 5461/5462 (apps 8061/8062);
 #   qry-r1/r2 → MongoDB 27061/27062 e Redis 6361/6362 (apps 8063/8064).
+#   Contentores com prefixo "a2-" (projeto aisafe-a2). As portas dos PostgreSQL são as do A1: não correr os dois
+#   projetos ao mesmo tempo.
 #   RabbitMQ: AMQP 5672/5673/5674 · UI 15672/15673/15674 · métricas 15692/15693/15694
+
+# Nome de projeto próprio: sem isto, o Docker juntava este Compose ao do A1 (ambos na pasta "infra") e reutilizava
+# os contentores e os volumes (dados) do A1.
+name: aisafe-a2
 
 x-postgres: &postgres
   image: postgres:17-alpine
@@ -64,7 +70,7 @@ x-rabbitmq: &rabbitmq
 services:
   rabbitmq-1:
     <<: *rabbitmq
-    container_name: rabbitmq-1
+    container_name: a2-rabbitmq-1
     hostname: rabbitmq-1
     profiles: ["infra", "core", "auth", "aircraft", "airports", "routes", "maintenance", "flightops"]
     ports: ["5672:5672", "15672:15672", "15692:15692"]
@@ -74,7 +80,7 @@ services:
       - rabbitmq-1:/var/lib/rabbitmq
   rabbitmq-2:
     <<: *rabbitmq
-    container_name: rabbitmq-2
+    container_name: a2-rabbitmq-2
     hostname: rabbitmq-2
     profiles: ["infra", "core", "auth", "aircraft", "airports", "routes", "maintenance", "flightops"]
     ports: ["5673:5672", "15673:15672", "15693:15692"]
@@ -84,7 +90,7 @@ services:
       - rabbitmq-2:/var/lib/rabbitmq
   rabbitmq-3:
     <<: *rabbitmq
-    container_name: rabbitmq-3
+    container_name: a2-rabbitmq-3
     hostname: rabbitmq-3
     profiles: ["infra", "core", "auth", "aircraft", "airports", "routes", "maintenance", "flightops"]
     ports: ["5674:5672", "15674:15672", "15694:15692"]
@@ -95,7 +101,7 @@ services:
   # --- auth (N=1) ---
   pg-auth-r1:
     <<: *postgres
-    container_name: pg-auth-r1
+    container_name: a2-pg-auth-r1
     profiles: ["core", "auth"]
     environment:
       POSTGRES_DB: auth
@@ -105,7 +111,7 @@ services:
     volumes: ["pg-auth-r1:/var/lib/postgresql/data"]
   pg-auth-r2:
     <<: *postgres
-    container_name: pg-auth-r2
+    container_name: a2-pg-auth-r2
     profiles: ["core", "auth"]
     environment:
       POSTGRES_DB: auth
@@ -116,7 +122,7 @@ services:
   # --- aircraft (N=2) ---
   pg-aircraft-r1:
     <<: *postgres
-    container_name: pg-aircraft-r1
+    container_name: a2-pg-aircraft-r1
     profiles: ["core", "aircraft"]
     environment:
       POSTGRES_DB: aircraft
@@ -126,7 +132,7 @@ services:
     volumes: ["pg-aircraft-r1:/var/lib/postgresql/data"]
   pg-aircraft-r2:
     <<: *postgres
-    container_name: pg-aircraft-r2
+    container_name: a2-pg-aircraft-r2
     profiles: ["core", "aircraft"]
     environment:
       POSTGRES_DB: aircraft
@@ -136,32 +142,32 @@ services:
     volumes: ["pg-aircraft-r2:/var/lib/postgresql/data"]
   mongo-aircraft-r1:
     <<: *mongo
-    container_name: mongo-aircraft-r1
+    container_name: a2-mongo-aircraft-r1
     profiles: ["core", "aircraft"]
     ports: ["27021:27017"]
     volumes: ["mongo-aircraft-r1:/data/db"]
 
   redis-aircraft-r1:
     <<: *redis
-    container_name: redis-aircraft-r1
+    container_name: a2-redis-aircraft-r1
     profiles: ["core", "aircraft"]
     ports: ["6321:6379"]
   mongo-aircraft-r2:
     <<: *mongo
-    container_name: mongo-aircraft-r2
+    container_name: a2-mongo-aircraft-r2
     profiles: ["core", "aircraft"]
     ports: ["27022:27017"]
     volumes: ["mongo-aircraft-r2:/data/db"]
 
   redis-aircraft-r2:
     <<: *redis
-    container_name: redis-aircraft-r2
+    container_name: a2-redis-aircraft-r2
     profiles: ["core", "aircraft"]
     ports: ["6322:6379"]
   # --- airports (N=3) ---
   pg-airports-r1:
     <<: *postgres
-    container_name: pg-airports-r1
+    container_name: a2-pg-airports-r1
     profiles: ["core", "airports"]
     environment:
       POSTGRES_DB: airports
@@ -171,7 +177,7 @@ services:
     volumes: ["pg-airports-r1:/var/lib/postgresql/data"]
   pg-airports-r2:
     <<: *postgres
-    container_name: pg-airports-r2
+    container_name: a2-pg-airports-r2
     profiles: ["core", "airports"]
     environment:
       POSTGRES_DB: airports
@@ -181,32 +187,32 @@ services:
     volumes: ["pg-airports-r2:/var/lib/postgresql/data"]
   mongo-airports-r1:
     <<: *mongo
-    container_name: mongo-airports-r1
+    container_name: a2-mongo-airports-r1
     profiles: ["core", "airports"]
     ports: ["27031:27017"]
     volumes: ["mongo-airports-r1:/data/db"]
 
   redis-airports-r1:
     <<: *redis
-    container_name: redis-airports-r1
+    container_name: a2-redis-airports-r1
     profiles: ["core", "airports"]
     ports: ["6331:6379"]
   mongo-airports-r2:
     <<: *mongo
-    container_name: mongo-airports-r2
+    container_name: a2-mongo-airports-r2
     profiles: ["core", "airports"]
     ports: ["27032:27017"]
     volumes: ["mongo-airports-r2:/data/db"]
 
   redis-airports-r2:
     <<: *redis
-    container_name: redis-airports-r2
+    container_name: a2-redis-airports-r2
     profiles: ["core", "airports"]
     ports: ["6332:6379"]
   # --- routes (N=4) ---
   pg-routes-r1:
     <<: *postgres
-    container_name: pg-routes-r1
+    container_name: a2-pg-routes-r1
     profiles: ["core", "routes"]
     environment:
       POSTGRES_DB: routes
@@ -216,7 +222,7 @@ services:
     volumes: ["pg-routes-r1:/var/lib/postgresql/data"]
   pg-routes-r2:
     <<: *postgres
-    container_name: pg-routes-r2
+    container_name: a2-pg-routes-r2
     profiles: ["core", "routes"]
     environment:
       POSTGRES_DB: routes
@@ -226,32 +232,32 @@ services:
     volumes: ["pg-routes-r2:/var/lib/postgresql/data"]
   mongo-routes-r1:
     <<: *mongo
-    container_name: mongo-routes-r1
+    container_name: a2-mongo-routes-r1
     profiles: ["core", "routes"]
     ports: ["27041:27017"]
     volumes: ["mongo-routes-r1:/data/db"]
 
   redis-routes-r1:
     <<: *redis
-    container_name: redis-routes-r1
+    container_name: a2-redis-routes-r1
     profiles: ["core", "routes"]
     ports: ["6341:6379"]
   mongo-routes-r2:
     <<: *mongo
-    container_name: mongo-routes-r2
+    container_name: a2-mongo-routes-r2
     profiles: ["core", "routes"]
     ports: ["27042:27017"]
     volumes: ["mongo-routes-r2:/data/db"]
 
   redis-routes-r2:
     <<: *redis
-    container_name: redis-routes-r2
+    container_name: a2-redis-routes-r2
     profiles: ["core", "routes"]
     ports: ["6342:6379"]
   # --- maintenance (N=5) ---
   pg-maintenance-r1:
     <<: *postgres
-    container_name: pg-maintenance-r1
+    container_name: a2-pg-maintenance-r1
     profiles: ["core", "maintenance"]
     environment:
       POSTGRES_DB: maintenance
@@ -261,7 +267,7 @@ services:
     volumes: ["pg-maintenance-r1:/var/lib/postgresql/data"]
   pg-maintenance-r2:
     <<: *postgres
-    container_name: pg-maintenance-r2
+    container_name: a2-pg-maintenance-r2
     profiles: ["core", "maintenance"]
     environment:
       POSTGRES_DB: maintenance
@@ -271,32 +277,32 @@ services:
     volumes: ["pg-maintenance-r2:/var/lib/postgresql/data"]
   mongo-maintenance-r1:
     <<: *mongo
-    container_name: mongo-maintenance-r1
+    container_name: a2-mongo-maintenance-r1
     profiles: ["core", "maintenance"]
     ports: ["27051:27017"]
     volumes: ["mongo-maintenance-r1:/data/db"]
 
   redis-maintenance-r1:
     <<: *redis
-    container_name: redis-maintenance-r1
+    container_name: a2-redis-maintenance-r1
     profiles: ["core", "maintenance"]
     ports: ["6351:6379"]
   mongo-maintenance-r2:
     <<: *mongo
-    container_name: mongo-maintenance-r2
+    container_name: a2-mongo-maintenance-r2
     profiles: ["core", "maintenance"]
     ports: ["27052:27017"]
     volumes: ["mongo-maintenance-r2:/data/db"]
 
   redis-maintenance-r2:
     <<: *redis
-    container_name: redis-maintenance-r2
+    container_name: a2-redis-maintenance-r2
     profiles: ["core", "maintenance"]
     ports: ["6352:6379"]
   # --- flightops (N=6) ---
   pg-flightops-cmd-r1:
     <<: *postgres
-    container_name: pg-flightops-cmd-r1
+    container_name: a2-pg-flightops-cmd-r1
     profiles: ["core", "flightops"]
     environment:
       POSTGRES_DB: flightops
@@ -306,7 +312,7 @@ services:
     volumes: ["pg-flightops-cmd-r1:/var/lib/postgresql/data"]
   pg-flightops-cmd-r2:
     <<: *postgres
-    container_name: pg-flightops-cmd-r2
+    container_name: a2-pg-flightops-cmd-r2
     profiles: ["core", "flightops"]
     environment:
       POSTGRES_DB: flightops
@@ -316,32 +322,32 @@ services:
     volumes: ["pg-flightops-cmd-r2:/var/lib/postgresql/data"]
   mongo-flightops-qry-r1:
     <<: *mongo
-    container_name: mongo-flightops-qry-r1
+    container_name: a2-mongo-flightops-qry-r1
     profiles: ["core", "flightops"]
     ports: ["27061:27017"]
     volumes: ["mongo-flightops-qry-r1:/data/db"]
 
   redis-flightops-qry-r1:
     <<: *redis
-    container_name: redis-flightops-qry-r1
+    container_name: a2-redis-flightops-qry-r1
     profiles: ["core", "flightops"]
     ports: ["6361:6379"]
   mongo-flightops-qry-r2:
     <<: *mongo
-    container_name: mongo-flightops-qry-r2
+    container_name: a2-mongo-flightops-qry-r2
     profiles: ["core", "flightops"]
     ports: ["27062:27017"]
     volumes: ["mongo-flightops-qry-r2:/data/db"]
 
   redis-flightops-qry-r2:
     <<: *redis
-    container_name: redis-flightops-qry-r2
+    container_name: a2-redis-flightops-qry-r2
     profiles: ["core", "flightops"]
     ports: ["6362:6379"]
   # --- Observabilidade (fora do caminho dos pedidos: se cair, o sistema continua) ---
   jaeger:
     image: jaegertracing/all-in-one:1.65.0
-    container_name: jaeger
+    container_name: a2-jaeger
     profiles: ["obs"]
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
@@ -349,7 +355,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.1.0
-    container_name: prometheus
+    container_name: a2-prometheus
     profiles: ["obs"]
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
@@ -357,7 +363,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.4.0
-    container_name: grafana
+    container_name: a2-grafana
     profiles: ["obs"]
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"

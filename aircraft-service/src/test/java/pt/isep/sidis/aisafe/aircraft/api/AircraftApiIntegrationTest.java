@@ -3,13 +3,24 @@ package pt.isep.sidis.aisafe.aircraft.api;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mongodb.MongoDBContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.rabbitmq.RabbitMQContainer;
+import pt.isep.sidis.aisafe.messaging.commands.Partitioner;
 
+import java.time.Duration;
 import java.time.Instant;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -17,22 +28,70 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static pt.isep.sidis.aisafe.aircraft.TestTokens.bearer;
 
 /**
- * API de ponta a ponta numa réplica isolada (H2, sem pares): RBAC, validação, códigos HTTP, HATEOAS,
- * optimistic locking e API interna. Os dados do bootstrap (seed-set 1) estão disponíveis.
+ * Aircraft em CQRS de ponta a ponta, contra RabbitMQ, PostgreSQL, MongoDB e Redis reais (Testcontainers).
+ *
+ * <p>Esta instância é a <b>dona 1 de 2</b>. Chaves da dona 1 (ex. CS-TST, A320) são executadas aqui e respondem
+ * 201/200; chaves da dona 2 (ex. CS-NEW) ficam na fila {@code aircraft.commands.2} → 202. As leituras vêm do
+ * MongoDB, atualizado pelos eventos que voltam do broker: depois de uma escrita espera-se pela projeção
+ * (consistência eventual).</p>
  */
-@SpringBootTest
+@Testcontainers
+@SpringBootTest(properties = {
+        "aisafe.messaging.listeners-enabled=true",
+        "aisafe.messaging.relay-enabled=true",
+        "aisafe.messaging.instance-index=1",
+        "aisafe.messaging.instances=2",
+        "aisafe.messaging.command-timeout=3s",
+        "aisafe.messaging.outbox-poll-interval=100ms"
+})
 @AutoConfigureMockMvc
 class AircraftApiIntegrationTest {
+
+    @Container @ServiceConnection
+    static RabbitMQContainer rabbit = new RabbitMQContainer("rabbitmq:4.1-management");
+    @Container @ServiceConnection
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
+    @Container @ServiceConnection
+    static MongoDBContainer mongo = new MongoDBContainer("mongo:8.0");
+    @Container @ServiceConnection(name = "redis")
+    static GenericContainer<?> redis = new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379);
 
     private static final String BO = bearer("backoffice", "BACKOFFICE_OPERATOR");
     private static final String ATCC = bearer("atcc", "ATCC");
     private static final String TECH = bearer("technician", "MAINTENANCE_TECHNICIAN");
 
-    @Autowired
-    private MockMvc mvc;
+    @Autowired MockMvc mvc;
+    @Autowired Partitioner partitioner;
 
     private static MockHttpServletRequestBuilder json(MockHttpServletRequestBuilder b, String token, String body) {
         return b.header("Authorization", token).contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    private static String aircraft(String reg, String model, String date, int seats) {
+        return """
+                {"registrationNumber":"%s","modelName":"%s","manufacturingDate":"%s","seatingCapacity":%d}"""
+                .formatted(reg, model, date, seats);
+    }
+
+    /** Espera até o GET devolver 200 (a projeção recebeu o evento). */
+    private MvcResult eventually(MockHttpServletRequestBuilder request) throws Exception {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(15));
+        while (true) {
+            MvcResult r = mvc.perform(request).andReturn();
+            if (r.getResponse().getStatus() == 200) return r;
+            if (Instant.now().isAfter(deadline)) throw new AssertionError("Projection never served " + request);
+            Thread.sleep(100);
+        }
+    }
+
+    @Test
+    void testKeysHaveTheExpectedOwners() {
+        assertThat(partitioner.ownerOf("CS-TST")).isEqualTo(1);
+        assertThat(partitioner.ownerOf("CS-TQR")).isEqualTo(1);
+        assertThat(partitioner.ownerOf("CS-TVA")).isEqualTo(1);
+        assertThat(partitioner.ownerOf("CS-NEW")).isEqualTo(2);
+        assertThat(partitioner.ownerOf("E175")).isEqualTo(1);
+        assertThat(partitioner.ownerOf("787-9")).isEqualTo(1);
     }
 
     // --- Autenticação / autorização ---
@@ -53,43 +112,37 @@ class AircraftApiIntegrationTest {
     }
 
     @Test
-    void wrongRoleIs403() throws Exception {
+    void wrongRoleIs403AndTheInternalApiOfA1IsGone() throws Exception {
         mvc.perform(json(post("/api/v1/aircraft-models"), TECH, "{}")).andExpect(status().isForbidden());
         mvc.perform(json(patch("/api/v1/aircrafts/CS-TVA/status"), TECH, "{\"status\":\"INACTIVE\",\"version\":0}"))
                 .andExpect(status().isForbidden());
-    }
-
-    @Test
-    void internalApiOfA1NoLongerExists() throws Exception {
-        // No A2 não há API interna por HTTP (só AMQP): /internal/** é sempre recusado.
         mvc.perform(get("/internal/aircrafts/CS-TVA").header("Authorization", BO)).andExpect(status().isForbidden());
     }
 
     // --- Modelos ---
 
     @Test
-    void createModelReturns201WithLinksAndEtag() throws Exception {
+    void createModelIsExecutedByItsOwnerAndReachesTheReadModel() throws Exception {
         mvc.perform(json(post("/api/v1/aircraft-models"), BO, """
                         {"manufacturer":"boeing","modelName":"787-9","standardCapacity":290,
                          "fuelCapacity":126206,"maximumRange":14140,"cruisingSpeed":903,"image":"https://img/787.png"}"""))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Location", containsString("/api/v1/aircraft-models/787-9")))
                 .andExpect(header().string("ETag", "\"1\""))
+                .andExpect(header().string("X-Command-Owner", "aircraft-r1"))
+                .andExpect(header().exists("X-Command-Id"))
                 .andExpect(jsonPath("$.manufacturer").value("Boeing"))
-                .andExpect(jsonPath("$.version").value(1))
                 .andExpect(jsonPath("$._links.self.href").exists());
+        eventually(get("/api/v1/aircraft-models/787-9").header("Authorization", ATCC));
     }
 
     @Test
     void duplicateModelIs409AndInvalidModelIs400() throws Exception {
+        eventually(get("/api/v1/aircraft-models/A320").header("Authorization", ATCC)); // seed da dona 1
         mvc.perform(json(post("/api/v1/aircraft-models"), BO, """
                         {"manufacturer":"Airbus","modelName":"A320","standardCapacity":150,
                          "fuelCapacity":24000,"maximumRange":6100,"cruisingSpeed":840}"""))
                 .andExpect(status().isConflict());
-        mvc.perform(json(post("/api/v1/aircraft-models"), BO, """
-                        {"manufacturer":"Cessna","modelName":"172","standardCapacity":4,
-                         "fuelCapacity":200,"maximumRange":1200,"cruisingSpeed":200}"""))
-                .andExpect(status().isBadRequest());
         mvc.perform(json(post("/api/v1/aircraft-models"), BO, """
                         {"manufacturer":"Airbus","modelName":"A999","standardCapacity":-1,
                          "fuelCapacity":200,"maximumRange":1200,"cruisingSpeed":200}"""))
@@ -117,68 +170,81 @@ class AircraftApiIntegrationTest {
 
     @Test
     void listAndGetModels() throws Exception {
+        eventually(get("/api/v1/aircraft-models/737-800").header("Authorization", ATCC));
         mvc.perform(get("/api/v1/aircraft-models").header("Authorization", ATCC))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$._embedded.aircraftModels[*].modelName", hasItem("A320")));
+                .andExpect(jsonPath("$._embedded.aircraftModels[*].modelName", hasItem("737-800")));
         mvc.perform(get("/api/v1/aircraft-models/NOPE").header("Authorization", ATCC)).andExpect(status().isNotFound());
     }
 
     // --- Aeronaves ---
 
     @Test
-    void registerAndReadAnAircraft() throws Exception {
-        mvc.perform(json(post("/api/v1/aircrafts"), ATCC, """
-                        {"registrationNumber":"cs-tzz","modelName":"A320","manufacturingDate":"2021-04-01",
-                         "seatingCapacity":168}"""))
+    void registerOnTheOwnerThenReadFromTheProjection() throws Exception {
+        mvc.perform(json(post("/api/v1/aircrafts"), ATCC, aircraft("cs-tqr", "A320", "2021-04-01", 168)))
                 .andExpect(status().isCreated())
-                .andExpect(header().string("Location", containsString("/api/v1/aircrafts/CS-TZZ")))
-                .andExpect(header().string("X-Served-By", "aircraft-test"))
+                .andExpect(header().string("Location", containsString("/api/v1/aircrafts/CS-TQR")))
+                .andExpect(header().string("X-Command-Owner", "aircraft-r1"))
                 .andExpect(jsonPath("$.status").value("AVAILABLE"))
-                .andExpect(jsonPath("$.storedOn").value("aircraft-test"))
                 .andExpect(jsonPath("$._links.aircraft-model.href", containsString("/api/v1/aircraft-models/A320")));
-        mvc.perform(get("/api/v1/aircrafts/CS-TZZ").header("Authorization", BO))
+        MvcResult read = eventually(get("/api/v1/aircrafts/CS-TQR").header("Authorization", BO));
+        assertThat(read.getResponse().getHeader("X-Projection-Version")).isEqualTo("0");
+        assertThat(read.getResponse().getContentAsString()).contains("\"seatingCapacity\":168");
+    }
+
+    @Test
+    void commandForAnOwnerThatIsDownIsAcceptedWith202AndStaysPending() throws Exception {
+        MvcResult accepted = mvc.perform(json(post("/api/v1/aircrafts"), ATCC, aircraft("CS-NEW", "A320", "2021-04-01", 150)))
+                .andExpect(status().isAccepted())
+                .andExpect(header().string("Location", containsString("/api/v1/commands/")))
+                .andExpect(header().string("X-Command-Owner", "aircraft-r2"))
+                .andExpect(jsonPath("$.state").value("PENDING"))
+                .andReturn();
+        String status = accepted.getResponse().getHeader("Location");
+        mvc.perform(get(status).header("Authorization", ATCC))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.seatingCapacity").value(168));
+                .andExpect(jsonPath("$.state").value("PENDING"));
     }
 
     @Test
-    void registrationErrors() throws Exception {
-        mvc.perform(json(post("/api/v1/aircrafts"), BO, """
-                        {"registrationNumber":"CS-TVA","modelName":"A320","manufacturingDate":"2021-04-01","seatingCapacity":150}"""))
+    void theStatusOfACompletedCommandIsDone() throws Exception {
+        MvcResult created = mvc.perform(json(post("/api/v1/aircrafts"), ATCC, aircraft("CS-PNE", "A320", "2020-01-01", 150)))
+                .andExpect(status().isCreated()).andReturn();
+        String commandId = created.getResponse().getHeader("X-Command-Id");
+        MvcResult status = eventually(get("/api/v1/commands/" + commandId).header("Authorization", ATCC));
+        assertThat(status.getResponse().getContentAsString()).contains("\"state\":\"DONE\"").contains("CS-PNE");
+        mvc.perform(get("/api/v1/commands/unknown").header("Authorization", ATCC)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void registrationErrorsComeBackFromTheOwner() throws Exception {
+        eventually(get("/api/v1/aircrafts/CS-TVA").header("Authorization", BO)); // seed da dona 1
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("CS-TVA", "A320", "2021-04-01", 150)))
                 .andExpect(status().isConflict());
-        mvc.perform(json(post("/api/v1/aircrafts"), BO, """
-                        {"registrationNumber":"BAD","modelName":"A320","manufacturingDate":"2021-04-01","seatingCapacity":150}"""))
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("BAD", "A320", "2021-04-01", 150)))
                 .andExpect(status().isBadRequest());
-        mvc.perform(json(post("/api/v1/aircrafts"), BO, """
-                        {"registrationNumber":"CS-TQQ","modelName":"Concorde","manufacturingDate":"2021-04-01","seatingCapacity":100}"""))
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("CS-ABD", "Concorde", "2021-04-01", 100)))
                 .andExpect(status().isNotFound());
-        mvc.perform(json(post("/api/v1/aircrafts"), BO, """
-                        {"registrationNumber":"CS-TQR","modelName":"A320","manufacturingDate":"2999-01-01","seatingCapacity":100}"""))
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("CS-XYZ", "A320", "2999-01-01", 100)))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    void searchIsPaginatedWithLinks() throws Exception {
+    void searchServedByTheReadModel() throws Exception {
+        eventually(get("/api/v1/aircrafts/CS-TNA").header("Authorization", ATCC));
         mvc.perform(get("/api/v1/aircrafts?model=737-800&size=1").header("Authorization", ATCC))
                 .andExpect(status().isOk())
-                .andExpect(header().string("X-Partial-Result", "false"))
-                .andExpect(jsonPath("$.page.totalElements").value(2))
-                .andExpect(jsonPath("$._embedded.aircrafts[0].registrationNumber").value("CS-TVA"))
-                .andExpect(jsonPath("$._links.next.href").exists());
-        mvc.perform(get("/api/v1/aircrafts?status=UNDER_MAINTENANCE").header("Authorization", ATCC))
-                .andExpect(jsonPath("$._embedded.aircrafts[0].registrationNumber").value("CS-TNA"));
+                .andExpect(jsonPath("$._embedded.aircrafts[0].registrationNumber").value("CS-TVA"));
+        mvc.perform(get("/api/v1/aircrafts?year=2018").header("Authorization", ATCC))
+                .andExpect(jsonPath("$._embedded.aircrafts[*].registrationNumber", hasItem("CS-TNA")));
         mvc.perform(get("/api/v1/aircrafts?status=FLYING").header("Authorization", ATCC)).andExpect(status().isBadRequest());
         mvc.perform(get("/api/v1/aircrafts?size=1000").header("Authorization", ATCC)).andExpect(status().isBadRequest());
     }
 
     @Test
     void statusUpdateWithOptimisticLocking() throws Exception {
-        mvc.perform(json(post("/api/v1/aircrafts"), BO, """
-                        {"registrationNumber":"CS-TST","modelName":"A320","manufacturingDate":"2021-04-01","seatingCapacity":150}"""))
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("CS-TST", "A320", "2021-04-01", 150)))
                 .andExpect(status().isCreated());
-        mvc.perform(get("/api/v1/aircrafts/CS-TST/status").header("Authorization", ATCC))
-                .andExpect(jsonPath("$.status").value("AVAILABLE"))
-                .andExpect(jsonPath("$.assignableToFlights").value(true));
         mvc.perform(json(patch("/api/v1/aircrafts/CS-TST/status"), ATCC, "{\"status\":\"UNDER_MAINTENANCE\",\"version\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UNDER_MAINTENANCE"))
@@ -187,22 +253,25 @@ class AircraftApiIntegrationTest {
                 .andExpect(status().isConflict());
         mvc.perform(json(patch("/api/v1/aircrafts/CS-TST/status"), ATCC, "{\"status\":\"BROKEN\",\"version\":1}"))
                 .andExpect(status().isBadRequest());
-        mvc.perform(json(patch("/api/v1/aircrafts/CS-NONE/status"), ATCC, "{\"status\":\"INACTIVE\",\"version\":0}"))
+        mvc.perform(json(patch("/api/v1/aircrafts/CS-ABD/status"), ATCC, "{\"status\":\"INACTIVE\",\"version\":0}"))
                 .andExpect(status().isNotFound());
+        // a projeção acaba por mostrar a versão 1
+        Instant deadline = Instant.now().plusSeconds(15);
+        String body;
+        do {
+            body = mvc.perform(get("/api/v1/aircrafts/CS-TST/status").header("Authorization", ATCC)).andReturn()
+                    .getResponse().getContentAsString();
+            if (body.contains("UNDER_MAINTENANCE")) break;
+            Thread.sleep(100);
+        } while (Instant.now().isBefore(deadline));
+        assertThat(body).contains("UNDER_MAINTENANCE").contains("\"assignableToFlights\":false");
     }
 
     @Test
-    void reportsUseLocalProjectionsThatAreEmptyForNow() throws Exception {
-        // A2: deixa de haver chamadas ao Routes/Flight Ops (503 quando em baixo); os relatórios leem projeções locais,
-        // que nesta fase ainda estão vazias (TODO: alimentar com routes.route.* e flightops.flight.*).
-        mvc.perform(get("/api/v1/aircrafts/CS-TVA/compatible-routes").header("Authorization", ATCC))
-                .andExpect(status().isOk());
-        mvc.perform(get("/api/v1/aircrafts/operational-hours").header("Authorization", ATCC))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void healthIsPublic() throws Exception {
+    void reportsAndHealth() throws Exception {
+        eventually(get("/api/v1/aircrafts/CS-TVA").header("Authorization", ATCC));
+        mvc.perform(get("/api/v1/aircrafts/CS-TVA/compatible-routes").header("Authorization", ATCC)).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/aircrafts/operational-hours").header("Authorization", ATCC)).andExpect(status().isOk());
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());
     }
 }

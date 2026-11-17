@@ -34,6 +34,7 @@ else
   instance="$service-r$replica"; port=$((8000 + 10 * n + replica))
 fi
 
+if [[ "$role" != all ]]; then export SPRING_PROFILES_ACTIVE="$role"; else unset SPRING_PROFILES_ACTIVE; fi
 export SERVER_PORT="$port" INSTANCE_ID="$instance" AISAFE_INSTANCE_INDEX="$replica" AISAFE_ROLE="$role" SEED_SET="$replica"
 export DB_URL="jdbc:postgresql://localhost:54$n$replica/$service" DB_USER="$service" DB_PASSWORD="$PG_PASSWORD"
 export MONGO_URI="mongodb://localhost:270$n$replica/$service" REDIS_URL="redis://localhost:63$n$replica"
@@ -44,4 +45,4 @@ if [[ -z "${NO_BUILD:-}" || ! -f "$jar" ]]; then
   (cd "$root" && ./mvnw -q -pl "$module" -am package -DskipTests)
 fi
 echo "$instance ($role) -> http://localhost:$port"
-exec java -jar "$jar"
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -jar "$jar"

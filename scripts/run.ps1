@@ -68,6 +68,8 @@ $env:SERVER_PORT           = "$port"
 $env:INSTANCE_ID           = $instanceId
 $env:AISAFE_INSTANCE_INDEX = "$Replica"
 $env:AISAFE_ROLE           = $Role
+# Perfil Spring do papel: application-command/-query.properties excluem a BD que esse lado não usa.
+$env:SPRING_PROFILES_ACTIVE = if ($Role -eq 'all') { '' } else { $Role }
 $env:SEED_SET              = "$Replica"
 $env:DB_URL                = "jdbc:postgresql://localhost:54$n$Replica/$Service"
 $env:DB_USER               = $Service

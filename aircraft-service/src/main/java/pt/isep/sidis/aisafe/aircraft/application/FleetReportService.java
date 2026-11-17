@@ -1,6 +1,7 @@
 package pt.isep.sidis.aisafe.aircraft.application;
 
 import org.springframework.stereotype.Service;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
 import pt.isep.sidis.aisafe.aircraft.domain.AircraftSearchCriteria;
 
 import java.util.Comparator;
@@ -16,6 +17,7 @@ import java.util.stream.Collectors;
  * agregados ao componente dono (Routes, Flight Ops) e junta-os com os seus.
  */
 @Service
+@ConditionalOnQuerySide
 public class FleetReportService {
 
     public static final int TOP_N = 5;

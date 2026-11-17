@@ -22,6 +22,9 @@ import pt.isep.sidis.aisafe.aircraft.domain.AircraftModelNotFoundException;
 import pt.isep.sidis.aisafe.aircraft.domain.AircraftNotFoundException;
 import pt.isep.sidis.aisafe.aircraft.domain.StaleVersionException;
 
+import pt.isep.sidis.aisafe.messaging.commands.CommandRejectedException;
+import pt.isep.sidis.aisafe.messaging.commands.MessagingUnavailableException;
+
 import java.util.stream.Collectors;
 
 /** Converte exceções em respostas RFC 9457 (ProblemDetail) com o código HTTP adequado. */
@@ -29,6 +32,19 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** A dona recusou o comando: o mesmo código que a escrita síncrona daria (404, 409, 422, ...). */
+    @ExceptionHandler(CommandRejectedException.class)
+    public ProblemDetail commandRejected(CommandRejectedException e) {
+        HttpStatus status = HttpStatus.resolve(e.httpStatus());
+        return problem(status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status, e.getMessage());
+    }
+
+    /** O broker (cluster RabbitMQ) não aceitou o comando. */
+    @ExceptionHandler(MessagingUnavailableException.class)
+    public ProblemDetail messagingUnavailable(MessagingUnavailableException e) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "The message broker is unavailable. Please retry later.");
+    }
 
     @ExceptionHandler(AircraftNotFoundException.class)
     public ProblemDetail aircraftNotFound(AircraftNotFoundException e) {

@@ -45,6 +45,7 @@ public class SecurityConfig {
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         // API interna: só réplicas pares (consultas ao shard local, replicação dos modelos)
                         // Modelos
+                        .requestMatchers(HttpMethod.GET, "/api/v1/commands/*").authenticated()                     // estado de um comando (202)
                         .requestMatchers(HttpMethod.POST, "/api/v1/aircraft-models").hasRole(BO)                         // US101/US202
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/aircraft-models/*/specifications").hasRole(BO)       // US201
                         .requestMatchers(HttpMethod.GET, "/api/v1/aircraft-models/top-utilized").hasAnyRole(BO, ATCC)    // US204

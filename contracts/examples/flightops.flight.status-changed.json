@@ -1,0 +1,24 @@
+{
+  "eventId": "58979348-f5de-4952-9d97-858d95df39df",
+  "eventType": "flightops.flight.status-changed",
+  "schemaVersion": 1,
+  "aggregateId": "be61e754-09f9-4bfd-8a14-719cfa012313",
+  "aggregateVersion": 1,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "flightops-cmd-r2",
+  "correlationId": "22309f8d-18e5-4b72-8292-17dd11c728eb",
+  "causationId": null,
+  "payload": {
+    "id": "be61e754-09f9-4bfd-8a14-719cfa012313",
+    "aircraftRegistration": "CS-TVA",
+    "aircraftModel": "A320",
+    "routeId": "61355009-2d63-3632-8013-2c8e5a3d68a2",
+    "originIata": "LIS",
+    "destinationIata": "OPO",
+    "date": "2026-11-20",
+    "time": "08:00:00",
+    "estimatedFlightTimeMinutes": 55,
+    "arrival": "2026-11-20T08:55:00",
+    "status": "DELAYED"
+  }
+}

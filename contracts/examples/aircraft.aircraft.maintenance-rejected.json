@@ -1,0 +1,22 @@
+{
+  "eventId": "18a7a023-5bff-433c-919b-d7b6546e6f7b",
+  "eventType": "aircraft.aircraft.maintenance-rejected",
+  "schemaVersion": 1,
+  "aggregateId": "CS-TVA",
+  "aggregateVersion": 1,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "aircraft-r2",
+  "correlationId": "655fa0ae-aca5-4702-b677-59e39868c96a",
+  "causationId": null,
+  "payload": {
+    "registrationNumber": "CS-TVA",
+    "modelName": "A320",
+    "manufacturer": "Airbus",
+    "manufacturingDate": "2018-05-03",
+    "seatingCapacity": 174,
+    "maximumRange": 6100.0,
+    "status": "IN_FLIGHT",
+    "maintenanceRecordId": "8042fa15-a958-4b1a-93ef-0833e1dffba6",
+    "reason": "Aircraft is IN_FLIGHT"
+  }
+}

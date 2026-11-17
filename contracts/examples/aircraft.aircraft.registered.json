@@ -1,0 +1,20 @@
+{
+  "eventId": "6f5e15fe-8ae6-4e12-b3d0-701c450fa0e6",
+  "eventType": "aircraft.aircraft.registered",
+  "schemaVersion": 1,
+  "aggregateId": "CS-TVA",
+  "aggregateVersion": 0,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "aircraft-r2",
+  "correlationId": "62eaadd0-615f-43ca-9c31-b32444987a81",
+  "causationId": null,
+  "payload": {
+    "registrationNumber": "CS-TVA",
+    "modelName": "A320",
+    "manufacturer": "Airbus",
+    "manufacturingDate": "2018-05-03",
+    "seatingCapacity": 174,
+    "maximumRange": 6100.0,
+    "status": "AVAILABLE"
+  }
+}

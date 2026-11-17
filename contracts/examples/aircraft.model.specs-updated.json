@@ -1,0 +1,20 @@
+{
+  "eventId": "0639d1f3-5fd3-488c-aee9-7bc217e79c7c",
+  "eventType": "aircraft.model.specs-updated",
+  "schemaVersion": 1,
+  "aggregateId": "A320",
+  "aggregateVersion": 1,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "aircraft-r1",
+  "correlationId": "4d8e7f54-ad6f-49c8-b1cc-713373da2ca5",
+  "causationId": null,
+  "payload": {
+    "modelName": "A320",
+    "manufacturer": "Airbus",
+    "standardCapacity": 180,
+    "fuelCapacity": 24210.0,
+    "maximumRange": 6100.0,
+    "cruisingSpeed": 828.0,
+    "image": null
+  }
+}

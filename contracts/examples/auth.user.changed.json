@@ -1,0 +1,19 @@
+{
+  "eventId": "c3164df8-35b0-40e6-a37a-3684bc4fa9f4",
+  "eventType": "auth.user.changed",
+  "schemaVersion": 1,
+  "aggregateId": "atcc",
+  "aggregateVersion": 0,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "auth-r1",
+  "correlationId": "53e4bb62-364f-4084-aa86-467ea4b0dfe4",
+  "causationId": null,
+  "payload": {
+    "username": "atcc",
+    "passwordHash": "$2a$10$abcdefghijklmnopqrstuuM5N6ZyfFzY7qvx0zP3aF1vR8kqYyBqW",
+    "role": "ATCC",
+    "enabled": true,
+    "updatedAt": "2026-11-17T10:00:00Z",
+    "originInstance": "auth-r1"
+  }
+}

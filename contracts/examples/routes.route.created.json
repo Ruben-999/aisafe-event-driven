@@ -1,0 +1,21 @@
+{
+  "eventId": "9cdb12d4-8f2e-43f5-a1a2-6f09d2d59d63",
+  "eventType": "routes.route.created",
+  "schemaVersion": 1,
+  "aggregateId": "61355009-2d63-3632-8013-2c8e5a3d68a2",
+  "aggregateVersion": 0,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "routes-r1",
+  "correlationId": "5b54d4c3-ce88-4430-8c13-16fd8bfd77d3",
+  "causationId": null,
+  "payload": {
+    "id": "61355009-2d63-3632-8013-2c8e5a3d68a2",
+    "originIata": "LIS",
+    "destinationIata": "OPO",
+    "distanceKm": 274.1,
+    "estimatedFlightTimeMinutes": 55,
+    "minimumRangeKm": 1000.0,
+    "minimumCapacity": 120,
+    "status": "ACTIVE"
+  }
+}

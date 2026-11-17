@@ -1,0 +1,36 @@
+{
+  "eventId": "eb5fbbea-4e71-40aa-9d0b-0d8bc506c0b5",
+  "eventType": "airports.airport.registered",
+  "schemaVersion": 1,
+  "aggregateId": "OPO",
+  "aggregateVersion": 0,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "airports-r1",
+  "correlationId": "1bb2aaaa-5fe1-4f43-ac85-48b4245ce519",
+  "causationId": null,
+  "payload": {
+    "iataCode": "OPO",
+    "name": "Francisco Sá Carneiro",
+    "city": "Porto",
+    "country": "Portugal",
+    "region": "Europe",
+    "timezone": "Europe/Lisbon",
+    "latitude": 41.2481,
+    "longitude": -8.6814,
+    "status": "OPERATIONAL",
+    "certifiedModels": [
+      {
+        "manufacturer": "Airbus",
+        "modelName": "A320"
+      }
+    ],
+    "runways": [
+      {
+        "name": "17/35",
+        "length": 3480.0,
+        "orientation": "17"
+      }
+    ],
+    "change": null
+  }
+}

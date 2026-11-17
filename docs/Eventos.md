@@ -169,10 +169,35 @@ todos os agregados). Se o agregado ainda não estiver na projeção → 404.
 | `maintenance.record.open` | `POST /api/v1/maintenance-records` | matrícula |
 | `maintenance.record.complete` / `.categorize` | `PATCH /api/v1/maintenance-records/{id}/...` | matrícula (da projeção) |
 | `flightops.flight.schedule` | `POST /api/v1/scheduled-flights` | matrícula |
-| `flightops.flight.change-status` | `PATCH /api/v1/scheduled-flights/{id}/status` | matrícula (da projeção) |
+| `flightops.flight.change-status` | `PATCH /api/v1/scheduled-flights/{id}/status` | matrícula (do índice local voo → matrícula, alimentado por `flightops.flight.*`: as instâncias `flightops-cmd` não têm lado de leitura) |
 
 O Auth não usa comandos: cada instância aceita escritas e replica por `auth.user.changed` (AP + LWW, Desenho §6.7).
 
 **Rotas — porquê o id determinístico:** o par origem-destino é único. Com `id = UUID(par)`, todos os pedidos sobre a
 mesma rota (criar, alterar) vão para a mesma dona, e duas criações do mesmo par nas duas instâncias geram o mesmo id
 → a dona recusa a segunda (409). Os *seeds* do A1 já usavam `nameUUIDFromBytes("seed:LIS-OPO")`.
+
+---
+
+## API v2 — `GET /api/v2/unicorns` (Aircraft, lado de leitura)
+
+Humor de cada avião, pedido obrigatório do enunciado. **Não há modelo de escrita**: é uma vista que só existe no lado de
+leitura e junta três contextos através das suas projeções locais (`aircraft_view`, `maintenance_activity` de
+`maintenance.record.*`, `flight_activity` de `flightops.flight.*`). Como depende da hora atual, é calculada na
+leitura e fica 30 s no Redis (`X-Cache: HIT|MISS`), invalidada por eventos.
+
+| Humor | Emoji | Regra (a primeira que se aplica) |
+|---|---|---|
+| `SLEEPY` | 😴 | aeronave INACTIVE |
+| `GRUMPY` | 😾 | UNDER_MAINTENANCE, ou nenhuma manutenção concluída nos últimos 30 dias |
+| `EXCITED` | 🤩 | IN_FLIGHT |
+| `TIRED` | 🥱 | 3 ou mais voos não cancelados nas próximas 24 h |
+| `HAPPY` | 🦄 | caso contrário |
+
+Exemplo real (para o *mock server* do Postman): `contracts/examples/api-v2-unicorns.json`.
+```json
+{ "computedAt": "2026-11-17T03:04:56Z",
+  "unicorns": [ { "registrationNumber": "CS-TVA", "modelName": "737-800", "aircraftStatus": "AVAILABLE",
+                  "mood": "HAPPY", "emoji": "🦄", "reasons": ["Maintained, available and not overworked"],
+                  "flightsNext24h": 0, "lastMaintenance": "2026-11-17" } ] }
+```

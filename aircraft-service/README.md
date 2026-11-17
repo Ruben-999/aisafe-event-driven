@@ -66,7 +66,11 @@ cd infra; docker compose --profile infra --profile aircraft --profile auth up -d
 esta instância como dona 1 de 2: chaves da dona 1 → 201/200, da dona 2 → 202. Mais 28 testes de domínio e de
 relatórios. `../mvnw -pl aircraft-service -am verify`.
 
-## Ainda por fazer (depois da Fase 0)
-- US204/US206 alimentados por `routes.route.*` e `flightops.flight.*` (port `FleetDirectory`).
-- `/api/v2/unicorns` (projeção de humor com cache no Redis) e o lado Aircraft da Saga de manutenção.
+## Projeções de outros contextos e `/api/v2/unicorns`
+- `flight_activity`, `maintenance_activity`, `route_view` (de `flightops.flight.*`, `maintenance.record.*`,
+  `routes.route.*`) alimentam US203/US204/US206 sem chamar ninguém.
+- `GET /api/v2/unicorns`: humor de cada avião, calculado na leitura (depende da hora) e guardado 30 s no Redis
+  (`X-Cache`). Regras e exemplo real em `../docs/Eventos.md`. Verificado no sistema real: 9 aviões, 4 humores, 2.ª
+  chamada `HIT`.
+- Participante da Saga de manutenção (`command/MaintenanceSagaParticipant`, *holds*).
 - Os diagramas em `docs/SD-*.puml` são do A1 (síncrono); o modelo de domínio `Aircraft-DM` mantém-se.

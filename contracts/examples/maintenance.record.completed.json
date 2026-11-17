@@ -1,0 +1,28 @@
+{
+  "eventId": "9b3b3a2a-00d1-4f5a-aa84-38fb15e4e108",
+  "eventType": "maintenance.record.completed",
+  "schemaVersion": 1,
+  "aggregateId": "8042fa15-a958-4b1a-93ef-0833e1dffba6",
+  "aggregateVersion": 2,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "maintenance-r2",
+  "correlationId": "d96a76b2-bfed-4526-9961-4ddbc7c16a4c",
+  "causationId": null,
+  "payload": {
+    "id": "8042fa15-a958-4b1a-93ef-0833e1dffba6",
+    "aircraftRegistration": "CS-TVA",
+    "modelName": "A320",
+    "templateId": "0667e8db-011e-3331-95da-b9aac8f7b152",
+    "description": "A-check",
+    "startDate": "2026-11-17",
+    "expectedDurationMinutes": 480,
+    "component": "LANDING_GEAR",
+    "status": "COMPLETED",
+    "completionDate": "2026-11-18",
+    "completionNotes": "OK",
+    "cost": 1200.0,
+    "actualDurationMinutes": 450,
+    "aircraftFlightHoursAtCompletion": 1534.5,
+    "cancellationReason": null
+  }
+}

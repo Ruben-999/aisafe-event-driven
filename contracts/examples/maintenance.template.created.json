@@ -1,0 +1,24 @@
+{
+  "eventId": "d71cdbbd-8993-437d-9857-23d58f97cca1",
+  "eventType": "maintenance.template.created",
+  "schemaVersion": 1,
+  "aggregateId": "0667e8db-011e-3331-95da-b9aac8f7b152",
+  "aggregateVersion": 0,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "maintenance-r1",
+  "correlationId": "02e1a80a-7ccc-4f88-be62-823ed90008d6",
+  "causationId": null,
+  "payload": {
+    "id": "0667e8db-011e-3331-95da-b9aac8f7b152",
+    "name": "A-Check A320",
+    "type": "A_CHECK",
+    "flightHours": 600,
+    "calendarDays": 90,
+    "checklist": [
+      "Inspect landing gear"
+    ],
+    "applicableModels": [
+      "A320"
+    ]
+  }
+}

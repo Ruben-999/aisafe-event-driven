@@ -1,0 +1,27 @@
+@startuml SD-aeroportos-mais-movimentados
+title US210 — Aeroportos mais movimentados (todos os shards + contagens do Routes)
+autonumber
+actor Backoffice as U
+participant "Airports r1\n:AirportStatsService" as S
+participant ":AirportQueryService" as Q
+database "pg-airports-r1" as DB1
+participant "Airports r2" as P2
+participant "Routes\n(r1 ou r2)" as R
+
+U -> S : GET /api/airports/statistics/busiest?limit=5
+S -> Q : search(all)
+Q -> DB1 : aeroportos locais
+par
+  Q -> P2 : GET /internal/airports
+  P2 --> Q : aeroportos do shard r2
+end
+Q --> S : todos (ou parcial, se r2 não respondeu)
+S -> R : GET /api/routes/stats/by-airport
+alt Routes disponível
+  R --> S : [{iataCode, routeCount}]
+  S -> S : junta, ordena por routeCount desc, limita a 5
+  S --> U : 200 [...] (+ X-Partial-Result)
+else nenhuma réplica do Routes responde
+  S --> U : 503 "The Routes component is temporarily unavailable"
+end
+@enduml

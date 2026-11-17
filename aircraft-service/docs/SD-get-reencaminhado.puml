@@ -1,0 +1,37 @@
+@startuml SD-get-reencaminhado
+title US103 — GET de uma aeronave guardada noutra réplica (reencaminhamento P2P)
+autonumber
+actor "ATCC" as U
+participant "Aircraft r1\n:AircraftController" as C1
+participant ":AircraftQueryService" as Q
+database "pg-aircraft-r1" as DB1
+participant ":PeerFanOut\n(circuit breaker)" as F
+participant "Aircraft r2\n:InternalPeerController" as P2
+database "pg-aircraft-r2" as DB2
+participant "Aircraft r3\n(em baixo)" as P3
+
+U -> C1 : GET /api/aircrafts/CS-TOA\nAuthorization: Bearer <JWT>
+C1 -> C1 : valida JWT localmente;\nRBAC (ATCC pode ler)
+C1 -> Q : find("CS-TOA")
+Q -> DB1 : findById(CS-TOA)
+DB1 --> Q : vazio (não está neste shard)
+Q -> F : askAll(findAircraft)
+par em paralelo, prazo = 1 s + 2 s
+  F -> P2 : GET /internal/aircrafts/CS-TOA\n(mTLS / X-Service-Key, X-Request-Id)
+  P2 -> DB2 : findById(CS-TOA)
+  DB2 --> P2 : Aircraft
+  P2 --> F : 200 AircraftView (homeReplica = r2)
+else
+  F -> P3 : GET /internal/aircrafts/CS-TOA
+  P3 --> F : timeout / ligação recusada
+  F -> F : regista falha (3 seguidas → circuito aberto)
+end
+F --> Q : respostas {r2: view}, indisponíveis [r3]
+Q --> C1 : Aggregated(view, unavailable=[r3], servedBy=r2)
+C1 --> U : 200 {aeronave + links HATEOAS}\nX-Served-By: aircraft-r2\nX-Partial-Result: true\nX-Unavailable-Replicas: r3
+
+note over P2
+  A API /internal responde só com dados
+  locais e nunca reencaminha: sem ciclos.
+end note
+@enduml

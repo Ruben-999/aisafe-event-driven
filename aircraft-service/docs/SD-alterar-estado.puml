@@ -1,0 +1,31 @@
+@startuml SD-alterar-estado
+title US105 — Alterar estado de uma aeronave guardada noutra réplica (escrita reencaminhada para a dona)
+autonumber
+actor "ATCC / Maintenance (serviço)" as U
+participant "Aircraft r1\n:AircraftController" as C
+participant ":AircraftCommandService" as S
+database "pg-aircraft-r1" as DB1
+participant "Aircraft r2\n:InternalPeerController" as P2
+database "pg-aircraft-r2" as DB2
+
+U -> C : PATCH /api/aircrafts/CS-TOA/status\n{status: UNDER_MAINTENANCE, version: 0}
+C -> S : changeStatus(reg, status, version)
+S -> S : valida estado e versão → 400
+S -> DB1 : findById(CS-TOA)
+DB1 --> S : vazio (não é a réplica dona)
+S -> P2 : PATCH /internal/aircrafts/CS-TOA/status (em paralelo a todos os pares)
+P2 -> DB2 : findById + changeStatus(version)
+alt versão correta
+  DB2 --> P2 : guardado (version = 1)
+  P2 --> S : 200 AircraftView
+  S --> C : Aggregated(servedBy = r2)
+  C --> U : 200, X-Served-By: aircraft-r2
+else versão desatualizada (alguém alterou entretanto)
+  P2 --> S : 409 ProblemDetail
+  S --> C : RemoteRejection(409)
+  C --> U : 409 (mesma mensagem da dona)
+else nenhum par a tem
+  P2 --> S : 404
+  C --> U : 404 (com indicação de pares indisponíveis, se houver)
+end
+@enduml

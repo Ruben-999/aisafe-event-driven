@@ -1,0 +1,31 @@
+@startuml SD-replicacao-modelos
+title US101/US201 — Replicação dos modelos (propagação, last-writer-wins, anti-entropia)
+autonumber
+actor Backoffice as U
+participant "Aircraft r1\n:AircraftModelService" as M1
+database "pg-aircraft-r1" as DB1
+participant ":ModelReplicationService\n(@Async)" as R1
+participant "Aircraft r2\n:InternalPeerController" as P2
+database "pg-aircraft-r2" as DB2
+
+U -> M1 : POST /api/aircraft-models {A321neo, ...}
+M1 -> DB1 : existe? (e pergunta aos pares)
+M1 -> DB1 : save(model, revision 1,\nupdatedAt, originReplica = r1)
+M1 -> R1 : propagate(state)
+M1 --> U : 201 Created (não espera pela propagação)
+
+loop até 3 tentativas (backoff 0,5 s, 1 s)
+  R1 -> P2 : PUT /internal/aircraft-models/A321neo {state}
+  P2 -> DB2 : apply(state): novo? mais recente (LWW)?
+  P2 --> R1 : CREATED / UPDATED / IGNORED
+end
+
+== r2 esteve em baixo e perdeu a propagação ==
+P2 -> P2 : ao arrancar e a cada 60 s:\nGET /internal/aircraft-models a cada par
+P2 -> DB2 : apply(cada estado) — last-writer-wins
+note right of DB2
+  Conflito: duas réplicas alteram o mesmo modelo.
+  Ganha o updatedAt maior; em empate, o maior
+  originReplica. Todas decidem igual → convergem.
+end note
+@enduml

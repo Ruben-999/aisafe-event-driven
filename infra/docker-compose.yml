@@ -1,0 +1,398 @@
+# Infraestrutura do AISafe A2 — broker, bases de dados por instância e observabilidade.
+#
+# Uso (a partir desta pasta, depois de copiar .env.example para .env):
+#   docker compose --profile infra up -d             # só o cluster RabbitMQ (3 nós)
+#   docker compose --profile core up -d              # RabbitMQ + todas as BDs (PostgreSQL, MongoDB, Redis)
+#   docker compose --profile infra --profile aircraft up -d   # RabbitMQ + BDs de um serviço
+#   docker compose --profile obs up -d               # Jaeger, Prometheus e Grafana (à parte)
+#   docker compose stop rabbitmq-2                   # simular a queda de um nó do broker
+#   docker compose down                              # parar (os dados ficam nos volumes)
+#
+# Database-per-Instance: cada instância de cada serviço tem as SUAS bases de dados.
+#   PostgreSQL = modelo de escrita, outbox, inbox, cópias de referência
+#   MongoDB    = modelo de leitura (projeções CQRS)
+#   Redis      = estado dos comandos (TTL) e cache das vistas que dependem da hora
+#
+# Esquema de portas no host (N = serviço, x = instância 1/2):
+#   N: Auth 1 · Aircraft 2 · Airports 3 · Routes 4 · Maintenance 5 · Flight Ops 6
+#   app 80Nx · PostgreSQL 54Nx · MongoDB 270Nx · Redis 63Nx
+#   Flight Ops corre com escrita e leitura separadas: cmd-r1/r2 → PostgreSQL 5461/5462 (apps 8061/8062);
+#   qry-r1/r2 → MongoDB 27061/27062 e Redis 6361/6362 (apps 8063/8064).
+#   Contentores com prefixo "a2-" (projeto aisafe-a2). As portas dos PostgreSQL são as do A1: não correr os dois
+#   projetos ao mesmo tempo.
+#   RabbitMQ: AMQP 5672/5673/5674 · UI 15672/15673/15674 · métricas 15692/15693/15694
+
+# Nome de projeto próprio: sem isto, o Docker juntava este Compose ao do A1 (ambos na pasta "infra") e reutilizava
+# os contentores e os volumes (dados) do A1.
+name: aisafe-a2
+
+x-postgres: &postgres
+  image: postgres:17-alpine
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+
+x-mongo: &mongo
+  image: mongo:8.0
+  restart: unless-stopped
+  command: ["--wiredTigerCacheSizeGB", "0.25", "--quiet"]
+  healthcheck:
+    test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+
+x-redis: &redis
+  image: redis:7.4-alpine
+  restart: unless-stopped
+  # Dados temporários (estado dos comandos, cache): sem persistência em disco.
+  command: ["redis-server", "--save", "", "--appendonly", "no"]
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+
+x-rabbitmq: &rabbitmq
+  image: rabbitmq:4.1-management
+  restart: unless-stopped
+  environment:
+    RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:?Define RABBITMQ_ERLANG_COOKIE em infra/.env}
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+
+services:
+  rabbitmq-1:
+    <<: *rabbitmq
+    container_name: a2-rabbitmq-1
+    hostname: rabbitmq-1
+    profiles: ["infra", "core", "auth", "aircraft", "airports", "routes", "maintenance", "flightops"]
+    ports: ["5672:5672", "15672:15672", "15692:15692"]
+    volumes:
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbitmq-1:/var/lib/rabbitmq
+  rabbitmq-2:
+    <<: *rabbitmq
+    container_name: a2-rabbitmq-2
+    hostname: rabbitmq-2
+    profiles: ["infra", "core", "auth", "aircraft", "airports", "routes", "maintenance", "flightops"]
+    ports: ["5673:5672", "15673:15672", "15693:15692"]
+    volumes:
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbitmq-2:/var/lib/rabbitmq
+  rabbitmq-3:
+    <<: *rabbitmq
+    container_name: a2-rabbitmq-3
+    hostname: rabbitmq-3
+    profiles: ["infra", "core", "auth", "aircraft", "airports", "routes", "maintenance", "flightops"]
+    ports: ["5674:5672", "15674:15672", "15694:15692"]
+    volumes:
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbitmq-3:/var/lib/rabbitmq
+  # --- auth (N=1) ---
+  pg-auth-r1:
+    <<: *postgres
+    container_name: a2-pg-auth-r1
+    profiles: ["core", "auth"]
+    environment:
+      POSTGRES_DB: auth
+      POSTGRES_USER: auth
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5411:5432"]
+    volumes: ["pg-auth-r1:/var/lib/postgresql/data"]
+  pg-auth-r2:
+    <<: *postgres
+    container_name: a2-pg-auth-r2
+    profiles: ["core", "auth"]
+    environment:
+      POSTGRES_DB: auth
+      POSTGRES_USER: auth
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5412:5432"]
+    volumes: ["pg-auth-r2:/var/lib/postgresql/data"]
+  # --- aircraft (N=2) ---
+  pg-aircraft-r1:
+    <<: *postgres
+    container_name: a2-pg-aircraft-r1
+    profiles: ["core", "aircraft"]
+    environment:
+      POSTGRES_DB: aircraft
+      POSTGRES_USER: aircraft
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5421:5432"]
+    volumes: ["pg-aircraft-r1:/var/lib/postgresql/data"]
+  pg-aircraft-r2:
+    <<: *postgres
+    container_name: a2-pg-aircraft-r2
+    profiles: ["core", "aircraft"]
+    environment:
+      POSTGRES_DB: aircraft
+      POSTGRES_USER: aircraft
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5422:5432"]
+    volumes: ["pg-aircraft-r2:/var/lib/postgresql/data"]
+  mongo-aircraft-r1:
+    <<: *mongo
+    container_name: a2-mongo-aircraft-r1
+    profiles: ["core", "aircraft"]
+    ports: ["27021:27017"]
+    volumes: ["mongo-aircraft-r1:/data/db"]
+
+  redis-aircraft-r1:
+    <<: *redis
+    container_name: a2-redis-aircraft-r1
+    profiles: ["core", "aircraft"]
+    ports: ["6321:6379"]
+  mongo-aircraft-r2:
+    <<: *mongo
+    container_name: a2-mongo-aircraft-r2
+    profiles: ["core", "aircraft"]
+    ports: ["27022:27017"]
+    volumes: ["mongo-aircraft-r2:/data/db"]
+
+  redis-aircraft-r2:
+    <<: *redis
+    container_name: a2-redis-aircraft-r2
+    profiles: ["core", "aircraft"]
+    ports: ["6322:6379"]
+  # --- airports (N=3) ---
+  pg-airports-r1:
+    <<: *postgres
+    container_name: a2-pg-airports-r1
+    profiles: ["core", "airports"]
+    environment:
+      POSTGRES_DB: airports
+      POSTGRES_USER: airports
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5431:5432"]
+    volumes: ["pg-airports-r1:/var/lib/postgresql/data"]
+  pg-airports-r2:
+    <<: *postgres
+    container_name: a2-pg-airports-r2
+    profiles: ["core", "airports"]
+    environment:
+      POSTGRES_DB: airports
+      POSTGRES_USER: airports
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5432:5432"]
+    volumes: ["pg-airports-r2:/var/lib/postgresql/data"]
+  mongo-airports-r1:
+    <<: *mongo
+    container_name: a2-mongo-airports-r1
+    profiles: ["core", "airports"]
+    ports: ["27031:27017"]
+    volumes: ["mongo-airports-r1:/data/db"]
+
+  redis-airports-r1:
+    <<: *redis
+    container_name: a2-redis-airports-r1
+    profiles: ["core", "airports"]
+    ports: ["6331:6379"]
+  mongo-airports-r2:
+    <<: *mongo
+    container_name: a2-mongo-airports-r2
+    profiles: ["core", "airports"]
+    ports: ["27032:27017"]
+    volumes: ["mongo-airports-r2:/data/db"]
+
+  redis-airports-r2:
+    <<: *redis
+    container_name: a2-redis-airports-r2
+    profiles: ["core", "airports"]
+    ports: ["6332:6379"]
+  # --- routes (N=4) ---
+  pg-routes-r1:
+    <<: *postgres
+    container_name: a2-pg-routes-r1
+    profiles: ["core", "routes"]
+    environment:
+      POSTGRES_DB: routes
+      POSTGRES_USER: routes
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5441:5432"]
+    volumes: ["pg-routes-r1:/var/lib/postgresql/data"]
+  pg-routes-r2:
+    <<: *postgres
+    container_name: a2-pg-routes-r2
+    profiles: ["core", "routes"]
+    environment:
+      POSTGRES_DB: routes
+      POSTGRES_USER: routes
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5442:5432"]
+    volumes: ["pg-routes-r2:/var/lib/postgresql/data"]
+  mongo-routes-r1:
+    <<: *mongo
+    container_name: a2-mongo-routes-r1
+    profiles: ["core", "routes"]
+    ports: ["27041:27017"]
+    volumes: ["mongo-routes-r1:/data/db"]
+
+  redis-routes-r1:
+    <<: *redis
+    container_name: a2-redis-routes-r1
+    profiles: ["core", "routes"]
+    ports: ["6341:6379"]
+  mongo-routes-r2:
+    <<: *mongo
+    container_name: a2-mongo-routes-r2
+    profiles: ["core", "routes"]
+    ports: ["27042:27017"]
+    volumes: ["mongo-routes-r2:/data/db"]
+
+  redis-routes-r2:
+    <<: *redis
+    container_name: a2-redis-routes-r2
+    profiles: ["core", "routes"]
+    ports: ["6342:6379"]
+  # --- maintenance (N=5) ---
+  pg-maintenance-r1:
+    <<: *postgres
+    container_name: a2-pg-maintenance-r1
+    profiles: ["core", "maintenance"]
+    environment:
+      POSTGRES_DB: maintenance
+      POSTGRES_USER: maintenance
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5451:5432"]
+    volumes: ["pg-maintenance-r1:/var/lib/postgresql/data"]
+  pg-maintenance-r2:
+    <<: *postgres
+    container_name: a2-pg-maintenance-r2
+    profiles: ["core", "maintenance"]
+    environment:
+      POSTGRES_DB: maintenance
+      POSTGRES_USER: maintenance
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5452:5432"]
+    volumes: ["pg-maintenance-r2:/var/lib/postgresql/data"]
+  mongo-maintenance-r1:
+    <<: *mongo
+    container_name: a2-mongo-maintenance-r1
+    profiles: ["core", "maintenance"]
+    ports: ["27051:27017"]
+    volumes: ["mongo-maintenance-r1:/data/db"]
+
+  redis-maintenance-r1:
+    <<: *redis
+    container_name: a2-redis-maintenance-r1
+    profiles: ["core", "maintenance"]
+    ports: ["6351:6379"]
+  mongo-maintenance-r2:
+    <<: *mongo
+    container_name: a2-mongo-maintenance-r2
+    profiles: ["core", "maintenance"]
+    ports: ["27052:27017"]
+    volumes: ["mongo-maintenance-r2:/data/db"]
+
+  redis-maintenance-r2:
+    <<: *redis
+    container_name: a2-redis-maintenance-r2
+    profiles: ["core", "maintenance"]
+    ports: ["6352:6379"]
+  # --- flightops (N=6) ---
+  pg-flightops-cmd-r1:
+    <<: *postgres
+    container_name: a2-pg-flightops-cmd-r1
+    profiles: ["core", "flightops"]
+    environment:
+      POSTGRES_DB: flightops
+      POSTGRES_USER: flightops
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5461:5432"]
+    volumes: ["pg-flightops-cmd-r1:/var/lib/postgresql/data"]
+  pg-flightops-cmd-r2:
+    <<: *postgres
+    container_name: a2-pg-flightops-cmd-r2
+    profiles: ["core", "flightops"]
+    environment:
+      POSTGRES_DB: flightops
+      POSTGRES_USER: flightops
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Define PG_PASSWORD em infra/.env}
+    ports: ["5462:5432"]
+    volumes: ["pg-flightops-cmd-r2:/var/lib/postgresql/data"]
+  mongo-flightops-qry-r1:
+    <<: *mongo
+    container_name: a2-mongo-flightops-qry-r1
+    profiles: ["core", "flightops"]
+    ports: ["27061:27017"]
+    volumes: ["mongo-flightops-qry-r1:/data/db"]
+
+  redis-flightops-qry-r1:
+    <<: *redis
+    container_name: a2-redis-flightops-qry-r1
+    profiles: ["core", "flightops"]
+    ports: ["6361:6379"]
+  mongo-flightops-qry-r2:
+    <<: *mongo
+    container_name: a2-mongo-flightops-qry-r2
+    profiles: ["core", "flightops"]
+    ports: ["27062:27017"]
+    volumes: ["mongo-flightops-qry-r2:/data/db"]
+
+  redis-flightops-qry-r2:
+    <<: *redis
+    container_name: a2-redis-flightops-qry-r2
+    profiles: ["core", "flightops"]
+    ports: ["6362:6379"]
+  # --- Observabilidade (fora do caminho dos pedidos: se cair, o sistema continua) ---
+  jaeger:
+    image: jaegertracing/all-in-one:1.65.0
+    container_name: a2-jaeger
+    profiles: ["obs"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686", "4317:4317", "4318:4318"]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    container_name: a2-prometheus
+    profiles: ["obs"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: a2-grafana
+    profiles: ["obs"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    ports: ["3000:3000"]
+
+volumes:
+  rabbitmq-1:
+  rabbitmq-2:
+  rabbitmq-3:
+  pg-auth-r1:
+  pg-auth-r2:
+  pg-aircraft-r1:
+  pg-aircraft-r2:
+  mongo-aircraft-r1:
+  mongo-aircraft-r2:
+  pg-airports-r1:
+  pg-airports-r2:
+  mongo-airports-r1:
+  mongo-airports-r2:
+  pg-routes-r1:
+  pg-routes-r2:
+  mongo-routes-r1:
+  mongo-routes-r2:
+  pg-maintenance-r1:
+  pg-maintenance-r2:
+  mongo-maintenance-r1:
+  mongo-maintenance-r2:
+  pg-flightops-cmd-r1:
+  pg-flightops-cmd-r2:
+  mongo-flightops-qry-r1:
+  mongo-flightops-qry-r2:

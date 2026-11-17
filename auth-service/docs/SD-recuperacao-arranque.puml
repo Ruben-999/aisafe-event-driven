@@ -1,0 +1,20 @@
+@startuml SD-recuperacao-arranque
+title Anti-entropia: réplica que (re)arranca recupera o que perdeu
+autonumber
+participant "Auth r2\n(a arrancar)" as R2
+participant ":UserReplicationService" as S
+participant "Auth r1\n:InternalReplicationController" as R1
+database "pg-auth-r2" as DB2
+
+R2 -> S : ApplicationReadyEvent → syncFromPeers()
+S -> R1 : GET /internal/users\nHTTPS + mTLS (certificado aisafe-auth-r2)
+alt r1 disponível
+  R1 --> S : [estado de todos os utilizadores]
+  loop cada utilizador
+    S -> DB2 : apply(state)\nnovo → CREATED; mais recente → UPDATED; senão → IGNORED
+  end
+else r1 indisponível
+  S -> S : ignora este par (log WARN) e continua
+end
+note over S : repete a cada SYNC_INTERVAL (60 s),\ngarantindo convergência mesmo se uma propagação falhou
+@enduml

@@ -1,0 +1,54 @@
+@startuml FlightOps-DM
+!pragma layout smetana
+title Flight Operations — Modelo de Domínio
+skinparam packageStyle rectangle
+hide empty methods
+
+package "ScheduledFlight Aggregate (PARTICIONADO por réplica, chave = id)" {
+  class ScheduledFlight <<Entity>> <<Aggregate Root>> {
+    id : String  {UUID}
+    aircraftRegistration : String
+    aircraftModel : String  {snapshot na criação}
+    homeReplica : String
+    createdAt : Instant
+    version : Long
+    --
+    departure() : LocalDateTime
+    arrival() : LocalDateTime  {partida + duração}
+    overlaps(start, end) : boolean
+  }
+  class RouteSnapshot <<Value Object>> {
+    routeId : String
+    originIata : String
+    destinationIata : String
+    estimatedFlightTimeMinutes : Integer
+  }
+  class FlightSchedule <<Value Object>> {
+    date : LocalDate
+    time : LocalTime
+  }
+  enum FlightStatus {
+    SCHEDULED
+    DELAYED
+    IN_FLIGHT
+    COMPLETED
+    CANCELED
+  }
+  ScheduledFlight *-- "1" RouteSnapshot
+  ScheduledFlight *-- "1" FlightSchedule
+  ScheduledFlight --> "1" FlightStatus
+}
+
+class "Aircraft\n(outro bounded context)" as Aircraft <<external>>
+class "FlightRoute\n(Routes)" as Route <<external>>
+class "Airport\n(Airports)" as Airport <<external>>
+ScheduledFlight ..> Aircraft : aircraftRegistration\n(REST: AVAILABLE? lugares, alcance)
+RouteSnapshot ..> Route : routeId\n(REST: ACTIVE? requisitos, duração)
+RouteSnapshot ..> Airport : originIata / destinationIata\n(REST: OPERATIONAL? modelo certificado?)
+
+note bottom of ScheduledFlight
+  Invariante entre agregados (verificada em todos os shards na criação):
+  uma aeronave não tem dois voos não cancelados com intervalos
+  [partida, chegada) que se cruzem.
+end note
+@enduml

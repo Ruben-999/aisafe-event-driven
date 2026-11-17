@@ -1,0 +1,42 @@
+@startuml SD-registar-aeronave
+title US102 — Registar aeronave (shard local + unicidade verificada nos pares)
+autonumber
+actor "Backoffice / ATCC" as U
+participant "Aircraft r1\n:AircraftController" as C
+participant ":AircraftCommandService" as S
+participant ":AircraftModelService" as M
+database "pg-aircraft-r1" as DB
+participant ":PeerFanOut" as F
+participant "Aircraft r2" as P2
+
+U -> C : POST /api/aircrafts {registrationNumber, modelName, ...}
+C -> S : register(cmd)
+S -> S : valida value objects\n(matrícula, data, lugares, estado) → 400
+S -> DB : existsById(matrícula)?
+alt já existe neste shard
+  S --> C : AircraftAlreadyExists → 409
+end
+S -> M : requireModel(modelName)
+M -> DB : findById(modelName)
+alt modelo ainda não chegou a esta réplica
+  M -> F : findModel nos pares
+  F --> M : estado do modelo
+  M -> DB : guarda (read repair)
+else não existe em lado nenhum
+  M --> C : 404 model not found
+end
+S -> F : askAll(findAircraft(matrícula))
+F -> P2 : GET /internal/aircrafts/{reg}
+alt um par já a tem
+  P2 --> F : 200
+  S --> C : 409 (stored on replica r2)
+else nenhum par a tem
+  P2 --> F : 404
+  S -> DB : save(Aircraft, homeReplica = r1)
+  S --> C : Aggregated(view)
+  C --> U : 201 Created, Location, X-Served-By: aircraft-r1
+else um par não respondeu (AP)
+  S -> DB : save (cria na mesma)
+  C --> U : 201 + X-Uniqueness-Check: partial\n+ X-Unavailable-Replicas
+end
+@enduml

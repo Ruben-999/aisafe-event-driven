@@ -1,0 +1,24 @@
+{
+  "eventId": "dcf09005-efcc-4382-ab68-43cf160b47ba",
+  "eventType": "flightops.flight.scheduled",
+  "schemaVersion": 1,
+  "aggregateId": "be61e754-09f9-4bfd-8a14-719cfa012313",
+  "aggregateVersion": 0,
+  "occurredAt": "2026-11-17T10:00:00Z",
+  "producer": "flightops-cmd-r2",
+  "correlationId": "908652c8-0ed4-4254-881a-89191fcff151",
+  "causationId": null,
+  "payload": {
+    "id": "be61e754-09f9-4bfd-8a14-719cfa012313",
+    "aircraftRegistration": "CS-TVA",
+    "aircraftModel": "A320",
+    "routeId": "61355009-2d63-3632-8013-2c8e5a3d68a2",
+    "originIata": "LIS",
+    "destinationIata": "OPO",
+    "date": "2026-11-20",
+    "time": "08:00:00",
+    "estimatedFlightTimeMinutes": 55,
+    "arrival": "2026-11-20T08:55:00",
+    "status": "SCHEDULED"
+  }
+}

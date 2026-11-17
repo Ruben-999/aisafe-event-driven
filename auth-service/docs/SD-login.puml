@@ -1,0 +1,28 @@
+@startuml SD-login
+title Login e uso do token noutro componente
+autonumber
+actor Utilizador as U
+participant "Auth r1\n:AuthController" as A
+participant ":LoginService" as L
+database "pg-auth-r1" as DB
+participant ":JwtTokenProvider" as J
+participant "Outro componente\n(ex.: Aircraft)" as C
+
+U -> A : POST /api/auth/login {username, password}
+A -> L : login(username, password)
+L -> DB : findById(Username)
+DB --> L : SystemUser
+L -> L : enabled? BCrypt.matches?
+alt credenciais válidas
+  L -> J : generate(username, role)
+  J --> L : token (sub, role, iss, exp)
+  L --> A : LoginResult
+  A --> U : 200 {token, role, expiresAt}
+else inválidas / desativado
+  A --> U : 401 Invalid credentials
+end
+
+U -> C : GET /api/... \nAuthorization: Bearer <token>
+C -> C : valida assinatura, iss e exp;\nlê role do token (sem chamar o Auth)
+C --> U : 200 / 403 conforme o papel
+@enduml

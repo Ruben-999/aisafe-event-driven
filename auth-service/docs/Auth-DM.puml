@@ -1,0 +1,33 @@
+@startuml Auth-DM
+title Auth — Modelo de Domínio
+skinparam packageStyle rectangle
+hide empty methods
+
+package "SystemUser Aggregate" {
+  class SystemUser <<Entity>> <<Aggregate Root>> {
+    passwordHash : String
+    enabled : boolean
+    updatedAt : Instant
+    originReplica : String
+  }
+  class Username <<Value Object>> <<Identity>> {
+    value : String  {3-30, [a-z0-9._-]}
+  }
+  enum Role <<Value Object>> {
+    ADMIN
+    BACKOFFICE_OPERATOR
+    ATCC
+    MAINTENANCE_TECHNICIAN
+    MAINTENANCE_SUPERVISOR
+  }
+}
+
+SystemUser "1" *-- "1" Username : identificado por >
+SystemUser "*" --> "1" Role : tem >
+
+note right of SystemUser
+  Replicado em todas as réplicas do Auth.
+  updatedAt + originReplica decidem conflitos
+  (last-writer-wins).
+end note
+@enduml

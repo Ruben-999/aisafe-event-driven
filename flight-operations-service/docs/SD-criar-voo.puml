@@ -1,0 +1,44 @@
+@startuml SD-criar-voo
+title US212 — Criar voo agendado (validações remotas + sobreposição em todos os shards)
+autonumber
+actor ATCC
+participant "Flight Ops r1\n:ScheduledFlightController" as C
+participant ":FlightCommandService" as S
+database "pg-flightops-r1" as DB
+participant "Flight Ops r2\n(/internal)" as P
+participant "Aircraft" as AC
+participant "Routes" as R
+participant "Airports" as AP
+
+ATCC -> C : POST /api/scheduled-flights\n{aircraftRegistration, routeId, date, time} (JWT ATCC)
+C -> S : create(...)
+S -> AC : GET /api/aircrafts/{reg} (mTLS, round robin, failover, circuit breaker)
+S -> R : GET /api/routes/{routeId}
+alt aeronave ou rota não existe
+  S --> C : 404
+else aeronave não AVAILABLE / rota não ACTIVE
+  S --> C : 409
+end
+S -> AC : GET /api/aircraft-models/{modelo} (alcance)
+alt alcance ou lugares abaixo dos requisitos
+  S --> C : 422
+end
+S -> AP : GET /api/airports/{origem}
+S -> AP : GET /api/airports/{destino}
+alt não OPERATIONAL
+  S --> C : 409
+else modelo não certificado
+  S --> C : 422
+end
+note over S, AP : qualquer componente todo em baixo → 503 (nada gravado)
+== Sobreposição [partida, partida + duração) ==
+S -> DB : voos da aeronave neste shard
+S -> P : GET /internal/scheduled-flights?aircraft={reg} (fan-out paralelo)
+alt sobrepõe (aqui ou no par)
+  S --> C : 409 "already has flight X (stored on flightops-rN)"
+else par não respondeu
+  S --> C : 503 + unavailableReplicas (não arrisca duplo agendamento)
+end
+S -> DB : save(ScheduledFlight SCHEDULED, snapshot rota + modelo, homeReplica=r1)
+C --> ATCC : 201 Created + Location + X-Served-By: flightops-r1
+@enduml

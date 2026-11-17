@@ -105,6 +105,9 @@ Partilhado:
 
 O Auth não tem MongoDB nem Redis (não tem CQRS).
 
+O Compose tem nome de projeto próprio (`aisafe-a2`) e contentores com prefixo `a2-`, para não reutilizar os do A1
+(ambos estão numa pasta `infra`). As portas dos PostgreSQL são as do A1: não correr os dois projetos ao mesmo tempo.
+
 **Perfis do Compose** (para caber num portátil): `infra` (RabbitMQ), `core` (serviços + BDs), `obs`
 (Jaeger/Prometheus/Grafana), e perfis por serviço para arrancar só um subconjunto. A observabilidade **não está no
 caminho dos pedidos**: se cair, o sistema continua a funcionar (não é um SPOF).
@@ -168,7 +171,7 @@ Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instâ
 | Aircraft | `Aircraft` | matrícula | A unicidade da matrícula é verificada localmente na dona |
 | Aircraft | `AircraftModel` | nome do modelo | Idem |
 | Airports | `Airport` | código IATA | Idem |
-| Routes | `FlightRoute` | par origem-destino | O par é único → verificado na dona |
+| Routes | `FlightRoute` | id da rota = **UUID determinístico do par** origem-destino | O par é único → verificado na dona; o mesmo id em qualquer instância (ver `docs/Eventos.md`) |
 | Maintenance | `MaintenanceRecord` | matrícula da aeronave | Registos da mesma aeronave na mesma dona |
 | Maintenance | `MaintenanceTemplate` | nome do modelo | — |
 | Flight Ops | `ScheduledFlight` | **matrícula da aeronave** | A sobreposição de voos da mesma aeronave passa a ser uma verificação **local** (no A1 exigia consultar todos os shards) |
@@ -181,6 +184,9 @@ Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instâ
   *request-reply* do RabbitMQ: `reply_to` + `correlation_id`, tutorial 6 do Lab 7).
   **Mesmo quando quem recebe é a dona, o comando passa pela fila**: assim há um único ponto de serialização por
   agregado, e os comandos em espera não são ultrapassados.
+- **Pedidos que só trazem um id** (ex. `PATCH /maintenance-records/{id}`): a instância que recebe obtém a chave de
+  partição (a matrícula) da sua projeção de leitura, que tem todos os agregados; se ainda não o tiver → 404.
+- Catálogo completo de comandos e eventos: **`docs/Eventos.md`**; exemplos de cada evento em `contracts/examples/`.
 - **Estado do comando:** a dona publica `<svc>.command.completed` / `<svc>.command.rejected` (com o `commandId`) em
   `aisafe.events`; o lado de leitura de **todas** as instâncias guarda esse estado **no seu Redis, com TTL**
   (proposta: 15 min), por isso `GET .../commands/{commandId}` funciona em qualquer instância. Passado o TTL, o
@@ -231,10 +237,10 @@ Uma instância nova, ou com o MongoDB apagado, tem de conseguir reconstruir a vi
 
 | Fila | Tipo | Quem consome | Porquê |
 |---|---|---|---|
-| `<svc>.r<x>.events` | quorum, durável | só essa instância | **Cada** instância precisa de **todos** os eventos que lhe interessam para montar as suas vistas → pub/sub, uma fila por instância |
-| `<svc>.r<x>.commands` | quorum, durável | só essa instância | Comandos para os agregados de que é dona |
-| `<svc>.r<x>.events.retry` | quorum, TTL (ex. 5 s → 30 s) | — | *Dead-letter* de volta à fila principal depois do TTL = retry com atraso |
-| `<svc>.r<x>.events.dlq` (*parking lot*) | quorum | inspeção manual / replay | Depois de N tentativas (proposta: 3) |
+| `<instância>.events` | quorum, durável | só essa instância | **Cada** instância precisa de **todos** os eventos que lhe interessam para montar as suas vistas → pub/sub, uma fila por instância |
+| `<serviço>.commands.<n>` | quorum, durável | a dona n | Comandos para os agregados da dona n. **Declarada por todas as instâncias** do serviço: um comando para uma dona que está em baixo (ou que nunca arrancou) fica na fila até ela voltar |
+| `<instância>.events.retry` | quorum, TTL (5 s) | — | *Dead-letter* de volta à fila principal depois do TTL = retry com atraso |
+| `<instância>.events.dlq` (*parking lot*) | quorum | inspeção manual / replay | Depois de N tentativas (proposta: 3) |
 
 - *Publisher confirms* ativos, mensagens **persistentes**, consumidores com **ack manual** (ack só depois de a
   transação local terminar).
@@ -362,7 +368,7 @@ eventos `auth.user.*` com *last-writer-wins* (`updatedAt`, desempate por instân
 |---|---|---|
 | Um nó RabbitMQ cai | Cluster + quorum queues | Nada se perde, o sistema continua |
 | Instância consumidora parada | Fila durável por instância | Mensagens acumulam e são processadas ao voltar (ver no Grafana) |
-| Instância dona parada | Comando fica em `<svc>.r<x>.commands` | `202`, processado ao voltar |
+| Instância dona parada | Comando fica em `<serviço>.commands.<n>` | `202`, processado ao voltar |
 | Serviço cai entre gravar e publicar | Outbox | O evento sai quando o serviço volta |
 | Mensagem duplicada | Inbox | Efeito aplicado uma vez |
 | Mensagem "venenosa" | Retry com atraso → DLQ | Não bloqueia a fila; fica no *parking lot* |

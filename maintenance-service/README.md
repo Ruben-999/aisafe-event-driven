@@ -1,0 +1,96 @@
+# Componente Maintenance — AISafe distribuído
+
+Templates de manutenção e registos de manutenção das aeronaves (US115–US119, US217–US222). **Templates replicados**
+em todas as réplicas (como os utilizadores do Auth e os modelos do Aircraft). **Registos particionados** por
+réplica (chave = id, UUID), com GET reencaminhado entre réplicas e alterações executadas na réplica dona.
+Abrir e concluir uma manutenção são **Sagas com compensação**: o registo vive aqui e o estado da aeronave vive no
+Aircraft, sem transação comum.
+
+- Decisões de desenho: [`docs/Decisoes.md`](docs/Decisoes.md)
+- Modelo de domínio: [`docs/Maintenance-DM.puml`](docs/Maintenance-DM.puml)
+- Sequências (C4+1): [`docs/SD-saga-criar-registo.puml`](docs/SD-saga-criar-registo.puml),
+  [`docs/SD-saga-concluir.puml`](docs/SD-saga-concluir.puml), [`docs/SD-alertas.puml`](docs/SD-alertas.puml)
+- Contratos com os outros componentes: [`../docs/Contratos-API.md`](../docs/Contratos-API.md) §1 e §5
+
+## Arquitetura interna (DDD)
+```
+pt.isep.sidis.aisafe.maintenance
+├── domain/        MaintenanceTemplate (aggregate, replicado; id derivado do nome), MaintenanceInterval, TemplateType,
+│                  MaintenanceRecord (aggregate, particionado), RecordDetails, CompletionNotes, ComponentCategory,
+│                  RecordStatus (ONGOING/COMPLETED/CANCELLED), RecordSearchCriteria, repositórios
+├── application/   RecordCommandService (as duas Sagas, US217), RecordQueryService (reencaminhamento e agregação),
+│                  ReportService (US117, US220–US222), TemplateService + TemplateReplicationService (LWW,
+│                  anti-entropia), RecordView/TemplateState (trocados entre réplicas), RemoteData
+├── api/           MaintenanceRecordController, MaintenanceTemplateController, InternalPeerController (/internal),
+│                  ReplicaInfoController, GlobalExceptionHandler, ReplicaHeaders, DTOs
+├── infrastructure/ peers (PeerClient, PeerFanOut), remote (Aircraft, Flight Ops: round robin + failover +
+│                  circuit breaker), security (JWT, mTLS), tls, audit, resilience  ← iguais aos outros componentes
+└── bootstrap/     MaintenanceBootstrapper (3 templates iguais em todas; registos diferentes por réplica)
+```
+
+## API
+| Método | Path | Papéis | US |
+|--------|------|--------|----|
+| POST | `/api/maintenance-records` | TECH, SUPERVISOR | US115a — **Saga**: `{aircraftRegistration, templateId, description, startDate, expectedDurationMinutes, componentCategory}` |
+| GET | `/api/maintenance-records/{id}` | TECH, SUPERVISOR, ATCC | por id (reencaminhado; `ETag` = versão) |
+| PATCH | `/api/maintenance-records/{id}/complete` | TECH | US119 — **Saga**, `If-Match: "<versão>"`, `{notes, cost?, actualDurationMinutes?}` |
+| PATCH | `/api/maintenance-records/{id}/component` | TECH, SUPERVISOR | US217 — `{componentCategory}` (na réplica dona) |
+| GET | `/api/maintenance-records/aircraft/{reg}` | TECH, SUPERVISOR, ATCC | US116 (todos os shards) |
+| GET | `/api/maintenance-records/search?aircraft=&component=&status=&from=&to=` | TECH, SUPERVISOR, ATCC | US218 |
+| GET | `/api/maintenance-records/ongoing` | SUPERVISOR | US219 |
+| GET | `/api/maintenance-records/fleet/maintenance-hours` | ATCC | US117 |
+| GET | `/api/maintenance-records/reports/costs?type=AIRCRAFT\|MODEL` | ATCC | US220 |
+| GET | `/api/maintenance-records/reports/turnaround-time` | SUPERVISOR | US221 |
+| GET | `/api/maintenance-records/alerts` | ATCC, SUPERVISOR | US222 (calculado no pedido) |
+| POST | `/api/maintenance-templates` | TECH, BO | US115 — `{templateName, templateType, flightHours?, calendarDays?, checklist, applicableModels}` |
+| GET | `/api/maintenance-templates[/{id}]` | TECH, SUPERVISOR, BO | US115 |
+| GET | `/api/replica` | ADMIN, BO, ATCC, SERVICE | estado da réplica e dos circuit breakers |
+| — | `/internal/maintenance-records/**`, `/internal/maintenance-templates/**` | SERVICE | só entre réplicas |
+
+Resultado da Saga no cabeçalho **`X-Aircraft-Status-Action`**: `SET_UNDER_MAINTENANCE`, `KEPT_UNDER_MAINTENANCE`,
+`SET_AVAILABLE`, `UNCHANGED` (concluir um registo de uma aeronave que já não estava em manutenção) ou
+`UNCHANGED_PEERS_UNAVAILABLE` (não se libertou a aeronave porque um shard não respondeu).
+
+Erros em RFC 9457: 400 validação / `If-Match` em falta · 401 · 403 · 404 (registo ou aeronave; `partial` se um par
+não respondeu) · 409 (aeronave IN_FLIGHT/INACTIVE, registo já concluído/cancelado, versão desatualizada, template
+duplicado) · 422 (aeronave ou modelo inexistente, template não aplicável ao modelo) · 503 (Aircraft em baixo antes
+da Saga, ou **Saga compensada**: corpo com `recordId` e `compensation`).
+Cabeçalhos: `X-Served-By`, `X-Partial-Result`, `X-Unavailable-Replicas`, `X-Aircraft-Status-Action`, `X-Request-Id`.
+
+## Como correr (2 réplicas)
+```powershell
+cd Projects/Assignment1
+cd infra; docker compose up -d pg-maintenance-r1 pg-maintenance-r2; cd ..
+.\scripts\run-maintenance.ps1 -Replica 1 -Tls      # https://localhost:8051 (sem -Tls: http + chave de serviço)
+.\scripts\run-maintenance.ps1 -Replica 2 -Tls      # https://localhost:8052
+```
+Git Bash: `TLS=1 ./scripts/run-maintenance.sh 1`. Precisa do Aircraft (8021/8022) para abrir/concluir registos,
+criar templates e calcular alertas; o Flight Ops (8061/8062) é opcional (horas de voo nos alertas).
+Certificados: `COMPONENTS="maintenance" bash infra/mtls/gerar-certificados.sh`.
+
+| Réplica | App | BD | Registos iniciais (`SEED_SET`) |
+|---------|-----|----|--------------------------------|
+| r1 | 8051 | 5451 | CS-TVA e CS-TVB (A-Check concluído), CS-TNA (C-Check **em curso**, coerente com o Aircraft) |
+| r2 | 8052 | 5452 | CS-TOA (C-Check há 800 dias → alerta), CS-TNB (A-Check concluído) |
+
+## Testes
+`./mvnw test` → **39 testes** (H2, sem Docker): domínio (`MaintenanceDomainTest`), retry no reencaminhamento (`PeerFanOutTest`), as duas Sagas com o Aircraft
+simulado (`MaintenanceSagaTest`), replicação LWW (`TemplateReplicationTest`), API completa
+(`MaintenanceApiIntegrationTest`) e **duas réplicas reais com um Aircraft simulado** que guarda o estado das aeronaves
+e regista os PATCH (`TwoReplicasDistributedTest`).
+
+## Demonstração (verificada a 2026-10-14, HTTPS + mTLS: Auth r1, Aircraft r1/r2, Maintenance r1/r2)
+1. Templates iguais nas duas réplicas; `ongoing` pedido à r2 mostra o C-Check da CS-TNA guardado na r1.
+2. **Saga abrir**: registo para a CS-TOA (shard aircraft-r2) criado na maintenance-r1 → 201,
+   `SET_UNDER_MAINTENANCE`; no Aircraft a CS-TOA passou de AVAILABLE v0 a UNDER_MAINTENANCE v1.
+3. **Saga concluir** pedida à r2 → executada na r1 (`X-Served-By: maintenance-r1`), `SET_AVAILABLE`; aeronave AVAILABLE v2.
+4. Dois registos em curso da CS-TNB (um em cada réplica): concluir o primeiro → `KEPT_UNDER_MAINTENANCE`.
+5. **Compensação real**: Aircraft todo desligado e concluir o segundo → 503 "The record was reopened (ONGOING)";
+   registo de volta a ONGOING (v2). Aircraft religado, repetir com `If-Match: "2"` → `SET_AVAILABLE`.
+6. Template criado na r1 aparece na r2; com a r2 em baixo, template "Daily Check" criado na r1 → ao religar, a r2
+   regista "Anti-entropy … 1 maintenance template(s) created/updated".
+7. r2 desligada → pesquisa na r1 com `X-Partial-Result: true` e `X-Unavailable-Replicas: https://localhost:8052`.
+8. Relatórios de custos por modelo e horas de manutenção agregados; alertas com o Flight Ops em baixo →
+   `flightHoursCheck: UNAVAILABLE` (só por dias), CS-TOA C-Check "CALENDAR_DAYS (799 ≥ 730)", PR-AXA (INACTIVE) excluída.
+9. PR-AXA (INACTIVE) → 409; matrícula inexistente → 422; modelo inexistente num template → 422.
+10. Auditoria do Aircraft: `principal=aisafe-maintenance-r1[SERVICE] method=PATCH resource=/api/aircrafts/CS-TNB/status`.

@@ -1,10 +1,11 @@
 package pt.isep.sidis.aisafe.maintenance.application;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import pt.isep.sidis.aisafe.maintenance.query.AlertCache;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
+import java.time.Instant;
 import pt.isep.sidis.aisafe.maintenance.application.RemoteData.AircraftInfo;
-import pt.isep.sidis.aisafe.maintenance.application.RemoteData.FlightStats;
-import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceTemplate;
-import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceTemplateRepository;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordSearchCriteria;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordStatus;
 
@@ -23,18 +24,16 @@ import java.util.stream.Collectors;
  * voo (Flight Ops).
  */
 @Service
+@ConditionalOnQuerySide
 public class ReportService {
 
     private final RecordQueryService records;
-    private final MaintenanceTemplateRepository templates;
-    private final AircraftGateway others;
+    private final ObjectProvider<AlertCache> cache;
     private final Clock clock;
 
-    public ReportService(RecordQueryService records, MaintenanceTemplateRepository templates,
-                         AircraftGateway others, Clock clock) {
+    public ReportService(RecordQueryService records, ObjectProvider<AlertCache> cache, Clock clock) {
         this.records = records;
-        this.templates = templates;
-        this.others = others;
+        this.cache = cache;
         this.clock = clock;
     }
 
@@ -49,15 +48,18 @@ public class ReportService {
     public record Alert(String aircraftRegistration, String modelName, String templateId, String templateName,
                         String reason, LocalDate lastCompletedOn, Long daysSinceLast, Double flightHoursSinceLast) {}
 
-    /** {@code flightHoursCheck}: OK, ou UNAVAILABLE quando o Flight Ops não respondeu (só se avaliaram os dias). */
-    public record AlertReport(List<Alert> alerts, String flightHoursCheck, int aircraftChecked) {}
+    /**
+     * @param flightHoursCheck OK quando há horas de voo projetadas (eventos do Flight Ops), NO_DATA quando ainda não
+     * @param computedAt       quando foi calculado (os alertas dependem da hora: cache curta no Redis)
+     */
+    public record AlertReport(List<Alert> alerts, String flightHoursCheck, int aircraftChecked, Instant computedAt) {}
 
     /** US117 — horas de manutenção (duração prevista) de todos os registos não cancelados. */
     public Aggregated<MaintenanceHours> maintenanceHours() {
         var all = records.search(RecordSearchCriteria.all());
         var valid = all.value().stream().filter(r -> !r.cancelled()).toList();
         double minutes = valid.stream().mapToInt(RecordView::expectedDurationMinutes).sum();
-        return new Aggregated<>(new MaintenanceHours(round(minutes / 60.0), valid.size()), all.unavailableReplicas(), all.servedBy());
+        return new Aggregated<>(new MaintenanceHours(round(minutes / 60.0), valid.size()), List.of(), all.servedBy());
     }
 
     /** US220 — custos das manutenções concluídas, por aeronave ({@code AIRCRAFT}) ou por modelo ({@code MODEL}). */
@@ -76,7 +78,7 @@ public class ReportService {
                         e.getValue().size()))
                 .sorted(Comparator.comparingDouble(CostItem::totalCost).reversed().thenComparing(CostItem::identifier))
                 .toList();
-        return new Aggregated<>(new CostReport(normalized, items), completed.unavailableReplicas(), completed.servedBy());
+        return new Aggregated<>(new CostReport(normalized, items), List.of(), completed.servedBy());
     }
 
     /** US221 — tempo médio de resolução (duração real) por modelo de aeronave. */
@@ -89,7 +91,7 @@ public class ReportService {
                         round(e.getValue().stream().mapToInt(RecordView::actualDurationMinutes).average().orElse(0)),
                         e.getValue().size()))
                 .toList();
-        return new Aggregated<>(items, completed.unavailableReplicas(), completed.servedBy());
+        return new Aggregated<>(items, List.of(), completed.servedBy());
     }
 
     /**
@@ -99,18 +101,21 @@ public class ReportService {
      * shards): vencida se nunca foi feita, se passaram os dias do intervalo, ou se voou as horas do intervalo desde então.
      */
     public Aggregated<AlertReport> alerts() {
-        // Aircraft todo em baixo → 503: sem frota não há alertas. Aeronaves inativas (fora de serviço) não geram alertas.
-        List<AircraftInfo> fleet = others.fleet().stream().filter(a -> !"INACTIVE".equalsIgnoreCase(a.status())).toList();
-        Map<String, Double> flightHours;
-        String flightHoursCheck;
-        try {
-            flightHours = others.flightStatsByAircraft().stream()
-                    .collect(Collectors.toMap(s -> s.aircraftRegistration().toUpperCase(), FlightStats::flightHours, Double::sum));
-            flightHoursCheck = "OK";
-        } catch (DependencyUnavailableException e) {
-            flightHours = null;
-            flightHoursCheck = "UNAVAILABLE";
-        }
+        AlertCache c = cache.getIfAvailable();
+        AlertReport report = c == null ? computeAlerts() : c.getOrCompute(this::computeAlerts).report();
+        return Aggregated.local(report, null);
+    }
+
+    /**
+     * US222 — aeronaves com manutenção vencida. Depende da hora atual, por isso é calculado na leitura (a partir das
+     * projeções: frota, templates, registos concluídos, horas de voo) e guardado pouco tempo no Redis. Para cada
+     * aeronave e cada template aplicável ao seu modelo: vencida se nunca foi feita, se passaram os dias do intervalo
+     * ou se voou as horas do intervalo desde a última.
+     */
+    public AlertReport computeAlerts() {
+        List<AircraftInfo> fleet = records.fleet().stream().filter(a -> !"INACTIVE".equalsIgnoreCase(a.status())).toList();
+        Map<String, Double> flightHours = records.flightHoursByAircraft();
+        String flightHoursCheck = flightHours.isEmpty() ? "NO_DATA" : "OK";
         var completed = records.search(RecordSearchCriteria.withStatus(RecordStatus.COMPLETED));
         Map<String, RecordView> lastByAircraftAndTemplate = new HashMap<>();
         for (RecordView r : completed.value()) {
@@ -118,40 +123,45 @@ public class ReportService {
                     (a, b) -> a.completionDate().isAfter(b.completionDate()) ? a : b);
         }
         LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+        List<TemplateState> templates = records.templates();
         List<Alert> alerts = new ArrayList<>();
         for (AircraftInfo aircraft : fleet) {
-            for (MaintenanceTemplate template : templates.findAllByOrderByNameAsc()) {
-                if (!template.appliesTo(aircraft.modelName())) continue;
-                RecordView last = lastByAircraftAndTemplate.get(aircraft.registrationNumber().toUpperCase() + "|" + template.getId());
+            for (TemplateState template : templates) {
+                if (!appliesTo(template, aircraft.modelName())) continue;
+                RecordView last = lastByAircraftAndTemplate.get(aircraft.registrationNumber().toUpperCase() + "|" + template.id());
                 Alert alert = evaluate(aircraft, template, last, today, flightHours);
                 if (alert != null) alerts.add(alert);
             }
         }
         alerts.sort(Comparator.comparing(Alert::aircraftRegistration).thenComparing(Alert::templateName));
-        return new Aggregated<>(new AlertReport(alerts, flightHoursCheck, fleet.size()), completed.unavailableReplicas(), completed.servedBy());
+        return new AlertReport(alerts, flightHoursCheck, fleet.size(), clock.instant());
     }
 
-    private static Alert evaluate(AircraftInfo aircraft, MaintenanceTemplate template, RecordView last, LocalDate today,
+    private static boolean appliesTo(TemplateState t, String modelName) {
+        return modelName != null && t.applicableModels().stream().anyMatch(m -> m.equalsIgnoreCase(modelName));
+    }
+
+    private static Alert evaluate(AircraftInfo aircraft, TemplateState template, RecordView last, LocalDate today,
                                   Map<String, Double> flightHours) {
         String reg = aircraft.registrationNumber().toUpperCase();
         if (last == null) {
-            return new Alert(reg, aircraft.modelName(), template.getId(), template.getName(), "NEVER_PERFORMED", null, null, null);
+            return new Alert(reg, aircraft.modelName(), template.id(), template.name(), "NEVER_PERFORMED", null, null, null);
         }
         long days = ChronoUnit.DAYS.between(last.completionDate(), today);
-        Integer intervalDays = template.getInterval().calendarDays();
-        Integer intervalHours = template.getInterval().flightHours();
+        Integer intervalDays = template.calendarDays();
+        Integer intervalHours = template.flightHours();
         Double hoursSince = null;
-        if (flightHours != null) {
+        if (!flightHours.isEmpty()) {
             double now = flightHours.getOrDefault(reg, 0.0);
             double atLast = last.aircraftFlightHoursAtCompletion() == null ? 0.0 : last.aircraftFlightHoursAtCompletion();
             hoursSince = round(Math.max(0, now - atLast));
         }
         if (intervalDays != null && days >= intervalDays) {
-            return new Alert(reg, aircraft.modelName(), template.getId(), template.getName(),
+            return new Alert(reg, aircraft.modelName(), template.id(), template.name(),
                     "CALENDAR_DAYS (" + days + " ≥ " + intervalDays + ")", last.completionDate(), days, hoursSince);
         }
         if (intervalHours != null && hoursSince != null && hoursSince >= intervalHours) {
-            return new Alert(reg, aircraft.modelName(), template.getId(), template.getName(),
+            return new Alert(reg, aircraft.modelName(), template.id(), template.name(),
                     "FLIGHT_HOURS (" + hoursSince + " ≥ " + intervalHours + ")", last.completionDate(), days, hoursSince);
         }
         return null;

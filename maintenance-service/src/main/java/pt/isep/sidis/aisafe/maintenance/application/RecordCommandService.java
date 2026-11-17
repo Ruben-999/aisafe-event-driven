@@ -3,69 +3,62 @@ package pt.isep.sidis.aisafe.maintenance.application;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import pt.isep.sidis.aisafe.maintenance.application.RemoteData.AircraftInfo;
+import pt.isep.sidis.aisafe.maintenance.command.MaintenanceEvents;
+import pt.isep.sidis.aisafe.maintenance.command.eventstore.EventStore;
 import pt.isep.sidis.aisafe.maintenance.domain.*;
 import pt.isep.sidis.aisafe.maintenance.infrastructure.InstanceProperties;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnCommandSide;
+import pt.isep.sidis.aisafe.messaging.events.EventPublisher;
 
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.util.Optional;
+import java.util.List;
 
 /**
- * Escritas de registos de manutenção. O registo e o estado da aeronave vivem em componentes diferentes (Maintenance e
- * Aircraft), sem transação comum — por isso as duas operações que mexem nos dois são <b>Sagas</b> (sequência de
- * transações locais com <b>compensação</b> se um passo seguinte falhar):
+ * Lado de escrita dos registos de manutenção, sobre o <b>event store</b> (Desenho §6.5) e na instância dona da
+ * matrícula. Cada operação: carrega o agregado (repetindo os seus eventos), aplica a regra, grava os eventos novos e
+ * publica-os como {@code maintenance.record.<tipo>} pela outbox — tudo numa transação.
  *
- * <p><b>Saga "abrir manutenção" (US115a)</b> — passo 0: validar aeronave e template (sem efeitos);
- * T1: gravar o registo ONGOING (local); T2: pôr a aeronave UNDER_MAINTENANCE no Aircraft.
- * Se T2 falhar → <b>C1: cancelar o registo</b> (fica CANCELLED com o motivo) e devolver o erro.</p>
- *
- * <p><b>Saga "concluir manutenção" (US119)</b> — executada na réplica dona. T1: concluir o registo (local);
- * T2: se a aeronave não tiver outras manutenções em curso, pô-la AVAILABLE no Aircraft.
- * Se T2 falhar → <b>C1: reabrir o registo</b> e devolver o erro.</p>
- *
- * <p>Sem transação à volta das chamadas remotas: cada passo local é commitado antes de ir à rede (nunca se segura
- * uma ligação à BD à espera do Aircraft). Categorizar (US217) também é executado na réplica dona.</p>
- *
- * <p><b>Fase 0 do A2:</b> sem reencaminhamento entre réplicas e com o Aircraft atrás do port {@link AircraftGateway}.
- * Na versão final o registo passa a Event Sourcing, a dona é escolhida pela matrícula (todos os registos de uma
- * aeronave na mesma instância) e as Sagas passam a coreografia por eventos.</p>
+ * <p>A <b>Saga</b> com o Aircraft é por coreografia (Desenho §6.6): {@link #open} deixa o registo REQUESTED e publica
+ * {@code maintenance.record.requested}; a resposta do Aircraft chega por evento e chama {@link #start} ou
+ * {@link #cancel}; se não chegar a tempo, o {@code RequestTimeoutJob} cancela (compensação).</p>
  */
 @Service
+@ConditionalOnCommandSide
 public class RecordCommandService {
 
     private static final Logger log = LoggerFactory.getLogger(RecordCommandService.class);
 
-    private final MaintenanceRecordRepository records;
+    private final EventStore store;
     private final MaintenanceTemplateRepository templates;
-    private final AircraftGateway others;
+    private final AircraftGateway aircraft;
+    private final EventPublisher events;
     private final Clock clock;
-    private final String replicaId;
-    private final TransactionTemplate transactions;
+    private final String instanceId;
 
-    public RecordCommandService(MaintenanceRecordRepository records, MaintenanceTemplateRepository templates,
-                                AircraftGateway others, Clock clock,
-                                InstanceProperties replica, PlatformTransactionManager transactionManager) {
-        this.records = records;
+    public RecordCommandService(EventStore store, MaintenanceTemplateRepository templates, AircraftGateway aircraft,
+                                EventPublisher events, Clock clock, InstanceProperties instance) {
+        this.store = store;
         this.templates = templates;
-        this.others = others;
+        this.aircraft = aircraft;
+        this.events = events;
         this.clock = clock;
-        this.replicaId = replica.id();
-        this.transactions = new TransactionTemplate(transactionManager);
+        this.instanceId = instance.id();
     }
 
     public record OpenRecord(String aircraftRegistration, String templateId, String description, LocalDate startDate,
                              Integer expectedDurationMinutes, String component) {}
 
-    // ------------------------------------------------------------------------------------------------------------
-    // Saga 1 — abrir manutenção (US115a)
-    // ------------------------------------------------------------------------------------------------------------
+    public record CompleteRecord(String recordId, String notes, Double cost, Integer actualDurationMinutes, Long version) {}
 
-    public CommandResult open(OpenRecord cmd) {
-        // Passo 0: validações sem efeitos (400/422/409/503) — se falharem, não há nada a compensar.
+    public record CategorizeRecord(String recordId, String component, Long version) {}
+
+    /** US115a — pede manutenção: registo REQUESTED e início da Saga. */
+    @Transactional
+    public RecordView open(OpenRecord cmd) {
         if (cmd.aircraftRegistration() == null || cmd.aircraftRegistration().isBlank()) {
             throw new IllegalArgumentException("Aircraft registration is required.");
         }
@@ -74,169 +67,81 @@ public class RecordCommandService {
         ComponentCategory component = ComponentCategory.parse(cmd.component());
         MaintenanceTemplate template = templates.findById(cmd.templateId() == null ? "" : cmd.templateId().trim())
                 .orElseThrow(() -> new IllegalStateException("Maintenance template '" + cmd.templateId() + "' does not exist."));
-        AircraftInfo aircraft = others.findAircraft(registration)
-                .orElseThrow(() -> new IllegalStateException("Aircraft " + registration + " does not exist in the Aircraft component."));
-        if (!aircraft.canStartMaintenance()) {
-            throw new RecordStateException("Aircraft " + registration + " is " + aircraft.status()
-                    + ": maintenance can only start when it is AVAILABLE (or already UNDER_MAINTENANCE).");
-        }
-        MaintenanceRecord record = MaintenanceRecord.open(registration, aircraft.modelName(), template, details,
-                component, clock.instant(), replicaId); // 422 se o template não se aplica ao modelo
+        AircraftInfo info = aircraft.findAircraft(registration)
+                .orElseThrow(() -> new UnknownAircraftException(registration));
+        MaintenanceRecord record = MaintenanceRecord.request(registration, info.modelName(), template, details,
+                component, clock.instant(), instanceId);
+        return save(record);
+    }
 
-        // T1 (local): registo em curso.
-        MaintenanceRecord saved = records.save(record);
-        log.info("Saga[open {}] T1 done: record {} ONGOING on {}", registration, saved.getId(), replicaId);
-        if (aircraft.underMaintenance()) {
-            return new CommandResult(RecordView.of(saved), "KEPT_UNDER_MAINTENANCE"); // T2 dispensado
-        }
+    /** US119 — conclui (If-Match = versão lida). A aeronave é libertada pelo Aircraft ao receber o evento. */
+    @Transactional
+    public RecordView complete(CompleteRecord cmd) {
+        MaintenanceRecord record = load(cmd.recordId());
+        record.requireVersion(cmd.version());
+        Integer actual = cmd.actualDurationMinutes() != null ? cmd.actualDurationMinutes()
+                : record.getDetails().expectedDurationMinutes();
+        record.complete(new CompletionNotes(LocalDate.now(clock.withZone(ZoneOffset.UTC)), cmd.notes(),
+                cmd.cost() == null ? 0.0 : cmd.cost(), actual, null), clock.instant());
+        return save(record);
+    }
 
-        // T2 (remoto): aeronave UNDER_MAINTENANCE no Aircraft.
-        try {
-            setAircraftStatus(registration, "UNDER_MAINTENANCE", aircraft.version());
-            log.info("Saga[open {}] T2 done: aircraft UNDER_MAINTENANCE", registration);
-            return new CommandResult(RecordView.of(saved), "SET_UNDER_MAINTENANCE");
-        } catch (RuntimeException failure) {
-            // C1: compensar T1.
-            String reason = "Saga compensated: the aircraft could not be set UNDER_MAINTENANCE (" + failure.getMessage() + ")";
-            transactions.executeWithoutResult(tx -> records.findById(saved.getId()).ifPresent(r -> {
-                r.cancel(reason);
-                records.save(r);
-            }));
-            log.warn("Saga[open {}] T2 failed ({}); C1 done: record {} CANCELLED", registration, failure.getMessage(), saved.getId());
-            throw new SagaCompensatedException(statusOf(failure), "Maintenance was not opened: the Aircraft component "
-                    + "could not set " + registration + " UNDER_MAINTENANCE (" + failure.getMessage()
-                    + "). The record was cancelled.", saved.getId(), "record CANCELLED");
+    /** US217 — (re)classifica o componente (versão opcional). */
+    @Transactional
+    public RecordView categorize(CategorizeRecord cmd) {
+        MaintenanceRecord record = load(cmd.recordId());
+        if (cmd.version() != null) record.requireVersion(cmd.version());
+        record.categorize(ComponentCategory.parse(cmd.component()), clock.instant());
+        return save(record);
+    }
+
+    /** Saga: o Aircraft aceitou. Ignorado se o registo já não estiver REQUESTED (ex. cancelado por timeout). */
+    @Transactional
+    public void start(String recordId) {
+        MaintenanceRecord record = load(recordId);
+        if (record.start(clock.instant())) {
+            save(record);
+            log.info("Saga[{}] aircraft {} under maintenance → record ONGOING", recordId, record.getAircraftRegistration());
+        } else {
+            log.info("Saga[{}] late confirmation ignored (record is {})", recordId, record.getStatus());
         }
     }
 
-    // ------------------------------------------------------------------------------------------------------------
-    // Comandos sobre um registo existente — executados na réplica dona (aqui ou reencaminhados)
-    // ------------------------------------------------------------------------------------------------------------
-
-    public Aggregated<CommandResult> execute(String id, RecordCommand command) {
-        String key = RecordQueryService.validId(id);
-        CommandResult result = executeLocally(key, command)
-                .orElseThrow(() -> new NotFoundException("Maintenance record '" + key + "'", java.util.List.of()));
-        return Aggregated.local(result, replicaId);
-    }
-
-    /** Executa o comando só se o registo estiver neste shard (usado também pela API interna). */
-    public Optional<CommandResult> executeLocally(String id, RecordCommand command) {
-        validate(command);
-        if (!records.existsById(id)) {
-            return Optional.empty();
-        }
-        return Optional.of(switch (command.type()) {
-            case CATEGORIZE -> categorizeLocally(id, command);
-            case COMPLETE -> completeLocally(id, command);
-        });
-    }
-
-    private CommandResult categorizeLocally(String id, RecordCommand command) {
-        RecordView updated = transactions.execute(tx -> {
-            MaintenanceRecord r = records.findById(id).orElseThrow();
-            if (command.version() != null) r.requireVersion(command.version());
-            r.categorize(ComponentCategory.parse(command.component()));
-            return RecordView.of(records.saveAndFlush(r));
-        });
-        return new CommandResult(updated, null);
-    }
-
-    // ------------------------------------------------------------------------------------------------------------
-    // Saga 2 — concluir manutenção (US119), na réplica dona
-    // ------------------------------------------------------------------------------------------------------------
-
-    private CommandResult completeLocally(String id, RecordCommand command) {
-        String registration = records.findById(id).orElseThrow().getAircraftRegistration();
-        Double flightHours = currentFlightHours(registration); // null se o Flight Ops não responder
-
-        // T1 (local): concluir.
-        RecordView completed = transactions.execute(tx -> {
-            MaintenanceRecord r = records.findById(id).orElseThrow();
-            r.requireVersion(command.version());
-            Integer actual = command.actualDurationMinutes() != null ? command.actualDurationMinutes()
-                    : r.getDetails().expectedDurationMinutes();
-            r.complete(new CompletionNotes(LocalDate.now(clock.withZone(ZoneOffset.UTC)), command.notes(),
-                    command.cost() == null ? 0.0 : command.cost(), actual, flightHours));
-            return RecordView.of(records.saveAndFlush(r));
-        });
-        log.info("Saga[complete {}] T1 done: record {} COMPLETED", registration, id);
-
-        // Decisão do T2: só se liberta a aeronave se não houver outras manutenções em curso (todas nesta instância,
-        // pela chave de partição = matrícula).
-        RecordSearchCriteria ongoing = new RecordSearchCriteria(registration, null, RecordStatus.ONGOING, null, null);
-        if (records.search(ongoing).stream().anyMatch(r -> !r.getId().equals(id))) {
-            return new CommandResult(completed, "KEPT_UNDER_MAINTENANCE");
-        }
-
-        // T2 (remoto): aeronave AVAILABLE no Aircraft.
-        try {
-            AircraftInfo aircraft = others.findAircraft(registration).orElse(null);
-            if (aircraft == null || !aircraft.underMaintenance()) {
-                return new CommandResult(completed, "UNCHANGED");
-            }
-            setAircraftStatus(registration, "AVAILABLE", aircraft.version());
-            log.info("Saga[complete {}] T2 done: aircraft AVAILABLE", registration);
-            return new CommandResult(completed, "SET_AVAILABLE");
-        } catch (RuntimeException failure) {
-            // C1: compensar T1.
-            transactions.executeWithoutResult(tx -> records.findById(id).ifPresent(r -> {
-                r.reopen();
-                records.save(r);
-            }));
-            log.warn("Saga[complete {}] T2 failed ({}); C1 done: record {} reopened", registration, failure.getMessage(), id);
-            throw new SagaCompensatedException(statusOf(failure), "Maintenance was not completed: the Aircraft component "
-                    + "could not set " + registration + " AVAILABLE (" + failure.getMessage()
-                    + "). The record was reopened (ONGOING).", id, "record reopened");
+    /** Saga — compensação: o Aircraft recusou ou não respondeu a tempo. */
+    @Transactional
+    public void cancel(String recordId, String reason) {
+        MaintenanceRecord record = load(recordId);
+        if (record.cancel(reason, clock.instant())) {
+            save(record);
+            log.warn("Saga[{}] compensated: record CANCELLED ({})", recordId, reason);
         }
     }
 
-    /** Passo remoto das Sagas. Uma nova tentativa se a versão da aeronave mudou entretanto (409). */
-    private void setAircraftStatus(String registration, String status, Long version) {
-        try {
-            others.changeAircraftStatus(registration, status, version);
-        } catch (RemoteRejectionException e) {
-            if (e.status() != 409) throw e;
-            AircraftInfo fresh = others.findAircraft(registration).orElseThrow(() -> e);
-            if (status.equalsIgnoreCase(fresh.status())) return; // já está como queremos
-            others.changeAircraftStatus(registration, status, fresh.version());
-        }
+    /** Auditoria: todos os eventos de um registo, na dona. */
+    public List<EventStore.StoredEvent> history(String recordId) {
+        return store.history(recordId);
     }
 
-    private Double currentFlightHours(String registration) {
-        try {
-            return others.flightStatsByAircraft().stream()
-                    .filter(s -> registration.equalsIgnoreCase(s.aircraftRegistration()))
-                    .mapToDouble(RemoteData.FlightStats::flightHours).findFirst().orElse(0.0);
-        } catch (DependencyUnavailableException e) {
-            return null;
-        }
+    private MaintenanceRecord load(String recordId) {
+        String id = RecordQueryService.validId(recordId);
+        return store.load(id).orElseThrow(() -> new NotFoundException("Maintenance record '" + id + "'", List.of()));
     }
 
-    private static int statusOf(RuntimeException failure) {
-        return failure instanceof RemoteRejectionException rejected ? rejected.status() : 503;
+    /** Grava os eventos novos no event store e publica cada um (estado depois desse evento) pela outbox. */
+    public RecordView save(MaintenanceRecord record) {
+        List<EventStore.StoredEvent> stored = store.append(record);
+        RecordView after = RecordView.of(record);
+        for (EventStore.StoredEvent s : stored) {
+            RecordView state = s.version() == record.getVersion() ? after : stateAt(record, s.version());
+            events.publish(MaintenanceEvents.record(RecordEvent.typeOf(s.event())), record.getId(), s.version(), state);
+        }
+        return after;
     }
 
-    private static void validate(RecordCommand command) {
-        if (command == null || command.type() == null) {
-            throw new IllegalArgumentException("Command type is required.");
-        }
-        switch (command.type()) {
-            case CATEGORIZE -> ComponentCategory.parse(command.component());
-            case COMPLETE -> {
-                if (command.notes() == null || command.notes().isBlank()) {
-                    throw new IllegalArgumentException("Completion notes cannot be empty.");
-                }
-                if (command.version() == null) {
-                    throw new IllegalArgumentException("The record version is required (If-Match header).");
-                }
-                if (command.cost() != null && command.cost() < 0) {
-                    throw new IllegalArgumentException("Cost cannot be negative.");
-                }
-                if (command.actualDurationMinutes() != null && command.actualDurationMinutes() <= 0) {
-                    throw new IllegalArgumentException("Actual duration must be greater than zero.");
-                }
-            }
-        }
+    /** Estado numa versão intermédia (só acontece quando se gravam vários eventos de uma vez, como no seed). */
+    private RecordView stateAt(MaintenanceRecord record, long version) {
+        List<RecordEvent> upTo = store.history(record.getId()).stream()
+                .filter(s -> s.version() <= version).map(EventStore.StoredEvent::event).toList();
+        return RecordView.of(MaintenanceRecord.rehydrate(upTo));
     }
 }

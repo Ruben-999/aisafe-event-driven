@@ -1,0 +1,49 @@
+@startuml SD-saga-manutencao-eventos
+title Saga por coreografia: abrir e concluir manutenção (A2)
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+actor "Técnico" as T
+participant "Maintenance\n(qualquer instância)" as MR
+queue "RabbitMQ\naisafe.commands" as C
+participant "Maintenance\ndona da matrícula" as MO
+database "Event store\n(PostgreSQL)" as ES
+queue "RabbitMQ\naisafe.events" as E
+participant "Aircraft\ndona da matrícula" as AO
+database "Aircraft DB\n+ holds" as ADB
+
+T -> MR : POST /maintenance-records
+MR -> C : maintenance.record.open (dona = hash(matrícula))
+C -> MO : comando
+MO -> ES : append MaintenanceRequested (v0)\n+ outbox (mesma transação)
+MO --> MR : 201 REQUESTED (request-reply)
+MR --> T : 201 { status: REQUESTED }
+MO -> E : maintenance.record.requested (outbox relay)
+E -> AO : (fila aircraft-rN.events)
+
+alt aeronave AVAILABLE ou já UNDER_MAINTENANCE
+  AO -> ADB : hold(recordId) + UNDER_MAINTENANCE\n+ outbox
+  AO -> E : aircraft.aircraft.maintenance-started
+  E -> MO : (inbox: uma vez)
+  MO -> ES : append MaintenanceStarted (v1) → ONGOING
+else aeronave IN_FLIGHT / INACTIVE
+  AO -> E : aircraft.aircraft.maintenance-rejected (motivo)
+  E -> MO
+  MO -> ES : append MaintenanceCancelled → CANCELLED\n(compensação)
+  MO -> E : maintenance.record.cancelled
+else sem resposta em 30 s (Aircraft em baixo)
+  MO -> ES : RequestTimeoutJob: MaintenanceCancelled
+  MO -> E : maintenance.record.cancelled
+  note over AO : quando voltar processa requested\ne depois cancelled → liberta (converge)
+end
+
+== Conclusão (sem compensação) ==
+T -> MR : PATCH /{id}/complete (If-Match: v1)
+MR -> C : maintenance.record.complete
+C -> MO
+MO -> ES : append MaintenanceCompleted (v2)\n(UNIQUE(id, version) → 409 se concorrente)
+MO -> E : maintenance.record.completed
+E -> AO
+AO -> ADB : remove hold; sem holds → AVAILABLE
+AO -> E : aircraft.aircraft.released
+@enduml

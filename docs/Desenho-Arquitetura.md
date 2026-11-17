@@ -218,9 +218,12 @@ Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instâ
 ### 5.5 Reconstrução de projeções
 Uma instância nova, ou com o MongoDB apagado, tem de conseguir reconstruir a vista:
 - **Maintenance:** repete o *event store* (§6.5).
-- **Restantes (proposta):** a tabela `outbox` não é apagada depois de publicada e funciona como **registo de
-  eventos** da dona. Um endpoint de administração pede às donas que voltem a publicar os eventos para a fila dessa
-  instância. Fica ao critério de quem implementa como limitar o volume (por exemplo *snapshot* + eventos seguintes).
+- **Restantes (implementado):** a tabela `outbox` não é apagada depois de publicada e funciona como **registo de
+  eventos** da dona. `POST /api/v1/admin/events/replay` (papel ADMIN, em qualquer instância de escrita) volta a
+  publicar todos os eventos dessa instância; os consumidores são idempotentes, por isso repetir é seguro. É também o que
+  resolve uma instância que **começou a ouvir depois** de os eventos terem sido publicados (ex. o Maintenance arranca
+  depois do Aircraft: a sua fila ainda não existia quando as aeronaves foram semeadas). O `scripts/deploy.ps1` faz o
+  replay de todas as instâncias de escrita depois de as arrancar.
 
 ---
 
@@ -298,29 +301,39 @@ consciente (AP, consistência eventual). A janela de risco e as compensações e
 - O `MaintenanceRecord` **não tem tabela de estado**: tem uma tabela `event_store` (append-only, com
   `aggregate_id, version` únicos → *optimistic concurrency*). O estado obtém-se repetindo os eventos (+ *snapshot*
   de N em N, proposta N = 20).
-- Eventos: `MaintenanceRequested`, `MaintenanceStarted`, `MaintenanceCompleted`, `MaintenanceCancelled`,
-  `MaintenanceReopened`, `ComponentCategorized`…
+- Eventos: `MaintenanceRequested`, `MaintenanceStarted`, `MaintenanceCancelled`, `MaintenanceCompleted`,
+  `ComponentCategorized` (*sealed interface* `RecordEvent`). Consultas temporais: `GET .../{id}/history` e
+  `GET .../{id}?at=<instante>`.
 - Ganhos a mostrar: histórico completo para auditoria (requisito real na aviação) e consultas temporais
   ("estado deste registo ontem às 15h"), com um endpoint de histórico.
 - Os eventos do *event store* são os mesmos que vão para a outbox e para o broker.
 
 ### 6.6 Saga por coreografia — abrir/concluir manutenção
-No A1 era uma Saga por HTTP. No A2 é só com eventos:
+No A1 era uma Saga por HTTP. No A2 é só com eventos — não há orquestrador; cada serviço reage aos eventos do outro:
 
 ```
-Maintenance                         Aircraft
- MaintenanceRequested ─────────────►  consome → aeronave AVAILABLE?
-                                       sim → muda para IN_MAINTENANCE → AircraftMaintenanceStarted
-                                       não → AircraftMaintenanceRejected
- MaintenanceStarted   ◄───────────── (AircraftMaintenanceStarted)
- MaintenanceCancelled ◄───────────── (AircraftMaintenanceRejected)   ← compensação
- …
- MaintenanceCompleted ─────────────►  consome → aeronave AVAILABLE → AircraftReleased
+Maintenance (dona da matrícula)                 Aircraft (dona da matrícula)
+ POST /maintenance-records → registo REQUESTED
+   maintenance.record.requested ──────────────►  AVAILABLE ou já UNDER_MAINTENANCE → guarda um hold (recordId),
+                                                  UNDER_MAINTENANCE → aircraft.aircraft.maintenance-started
+                                                  senão → aircraft.aircraft.maintenance-rejected (motivo)
+ maintenance-started  → ONGOING             ◄────
+ maintenance-rejected → CANCELLED (motivo)  ◄────  (compensação)
+ 30 s em REQUESTED → CANCELLED ───────────────►  maintenance.record.cancelled → tira o hold
+ PATCH complete → COMPLETED ──────────────────►  maintenance.record.completed → tira o hold
+                                                  sem holds → AVAILABLE → aircraft.aircraft.released
 ```
 
-- Todos os passos são **idempotentes** e usam o `correlationId` da Saga.
-- **Timeout** (proposta: 30 s sem resposta) → o Maintenance cancela e publica a compensação.
-- Proposta de segunda Saga, se houver tempo: cancelar os voos agendados de uma aeronave que entra em manutenção.
+- **Holds no Aircraft** (tabela `aircraft_maintenance_holds`): a aeronave só volta a AVAILABLE quando não houver
+  nenhuma manutenção a segurá-la. A regra "não libertar enquanto houver outra em curso" fica local e exata, e libertar
+  nunca falha — por isso a **conclusão não precisa de compensação** (o `reopened` do desenho inicial saiu).
+- **Só a dona age:** todas as instâncias recebem os eventos, mas só a dona da matrícula (a mesma função de partição
+  nos dois serviços) tem o registo / a aeronave. A `Inbox` garante um efeito por evento.
+- **Timeout** (`aisafe.maintenance.saga-timeout`, 30 s): um pedido sem resposta é cancelado. Se o Aircraft estava em
+  baixo e processar o pedido mais tarde, recebe a seguir o `cancelled` (mesma fila, por ordem) e liberta a aeronave:
+  **a Saga converge**. A confirmação tardia (`maintenance-started` para um registo CANCELLED) é ignorada.
+- Verificado no sistema real: aceite → ONGOING → COMPLETED (aeronave em manutenção e libertada); recusa com a aeronave
+  em voo; Aircraft parado → timeout → CANCELLED → Aircraft volta → aeronave AVAILABLE.
 
 ### 6.7 Auth
 Sem CQRS. A replicação de utilizadores entre r1 e r2, que no A1 era propagação REST + anti-entropia, passa a

@@ -1,3 +1,21 @@
+# Maintenance — decisões de desenho (A2)
+
+| Decisão | Porquê |
+|---|---|
+| Registo de manutenção com Event Sourcing (event store próprio em PostgreSQL, JdbcTemplate) | Auditoria completa (aviação) e consultas temporais; a Saga é naturalmente uma sequência de eventos |
+| Concorrência otimista por `UNIQUE(aggregate_id, version)` | Duas escritas a partir da mesma versão: a segunda falha (409) sem locks |
+| Snapshot de 20 em 20 eventos | Reconstruir sem repetir todo o histórico (os registos têm poucos eventos, mas o mecanismo fica demonstrado) |
+| Evento no event store = dados do evento; evento de integração = estado completo | O domínio guarda factos; os consumidores só precisam do último estado (idempotência pela versão) |
+| Saga por coreografia; *holds* no Aircraft; timeout de 30 s | Sem orquestrador (SPOF); libertar nunca falha → conclusão sem compensação; o timeout evita pedidos pendurados e a Saga converge quando o Aircraft volta |
+| Só a dona da matrícula age nos eventos da Saga (+ inbox) | Todas as instâncias recebem os eventos (pub/sub), mas o registo e a aeronave estão na dona |
+| Cópias locais `aircraft_ref`/`model_ref` no lado de escrita | Validar a abertura e os templates sem chamar o Aircraft |
+| Alertas US222 com cache Redis (30 s) invalidada por eventos | Dependem da hora atual: não podem ser só uma projeção |
+| Replay da outbox (`POST /api/v1/admin/events/replay`) | Instâncias que começam a ouvir depois recuperam os eventos (ex. Maintenance arrancado depois do Aircraft) |
+
+---
+
+# Decisões do A1 (histórico)
+
 # Maintenance — decisões de desenho
 
 Decisões próprias do componente Maintenance. As decisões comuns (REST, mTLS, sharding, P2P via `/internal`,

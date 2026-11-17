@@ -46,7 +46,7 @@ public class AircraftProjector implements EventHandler {
     public void handle(EventEnvelope event) {
         if (event.eventType().startsWith("aircraft.model.")) {
             projectModel(json.treeToValue(event.payload(), AircraftModelState.class));
-        } else {
+        } else if (event.payload().hasNonNull("modelName")) { // ex.: maintenance-rejected de uma aeronave desconhecida não traz estado
             projectAircraft(json.treeToValue(event.payload(), AircraftView.class), event.aggregateVersion());
         }
     }

@@ -15,7 +15,21 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mongodb.MongoDBContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
+import org.springframework.amqp.core.AnonymousQueue;
+import org.springframework.amqp.core.BindingBuilder;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageBuilder;
+import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.core.TopicExchange;
+import org.springframework.amqp.rabbit.core.RabbitAdmin;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import pt.isep.sidis.aisafe.messaging.EventEnvelope;
+import pt.isep.sidis.aisafe.messaging.MessagingNames;
 import pt.isep.sidis.aisafe.messaging.commands.Partitioner;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+import java.util.UUID;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -62,6 +76,9 @@ class AircraftApiIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired Partitioner partitioner;
+    @Autowired RabbitTemplate rabbitTemplate;
+    @Autowired RabbitAdmin admin;
+    @Autowired ObjectMapper json;
 
     private static MockHttpServletRequestBuilder json(MockHttpServletRequestBuilder b, String token, String body) {
         return b.header("Authorization", token).contentType(MediaType.APPLICATION_JSON).content(body);
@@ -273,5 +290,86 @@ class AircraftApiIntegrationTest {
         mvc.perform(get("/api/v1/aircrafts/CS-TVA/compatible-routes").header("Authorization", ATCC)).andExpect(status().isOk());
         mvc.perform(get("/api/v1/aircrafts/operational-hours").header("Authorization", ATCC)).andExpect(status().isOk());
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+    }
+
+    // --- Saga com o Maintenance (participante do lado do Aircraft) ---
+
+    private String observeAircraftSagaEvents() {
+        var q = new AnonymousQueue();
+        admin.declareQueue(q);
+        admin.declareBinding(BindingBuilder.bind(q).to(new TopicExchange(MessagingNames.EVENTS_EXCHANGE)).with("aircraft.aircraft.#"));
+        return q.getName();
+    }
+
+    /** Publica um evento como se fosse o Maintenance. */
+    private void publishAsMaintenance(String type, String recordId, String registration) {
+        EventEnvelope e = new EventEnvelope(UUID.randomUUID().toString(), "maintenance.record." + type, 1, recordId, 0,
+                Instant.now(), "maintenance-r1", UUID.randomUUID().toString(), null,
+                json.valueToTree(Map.of("id", recordId, "aircraftRegistration", registration, "status", type.toUpperCase())));
+        Message m = MessageBuilder.withBody(json.writeValueAsBytes(e)).setContentType(MessageProperties.CONTENT_TYPE_JSON).build();
+        rabbitTemplate.send(MessagingNames.EVENTS_EXCHANGE, e.eventType(), m);
+    }
+
+    private boolean sagaEventSeen(String queue, String type, String recordId) {
+        Instant deadline = Instant.now().plusSeconds(15);
+        while (Instant.now().isBefore(deadline)) {
+            Message m = rabbitTemplate.receive(queue);
+            if (m == null) {
+                try { Thread.sleep(100); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                continue;
+            }
+            EventEnvelope e = json.readValue(m.getBody(), EventEnvelope.class);
+            if (e.eventType().equals(type) && recordId.equals(e.payload().path("maintenanceRecordId").asString(null))) return true;
+        }
+        return false;
+    }
+
+    private String statusOf(String reg) throws Exception {
+        return json.readTree(mvc.perform(get("/api/v1/aircrafts/" + reg + "/status").header("Authorization", ATCC))
+                .andReturn().getResponse().getContentAsString()).path("status").asString("");
+    }
+
+    private void awaitStatus(String reg, String expected) throws Exception {
+        Instant deadline = Instant.now().plusSeconds(15);
+        while (!expected.equals(statusOf(reg))) {
+            if (Instant.now().isAfter(deadline)) throw new AssertionError(reg + " never became " + expected + " (is " + statusOf(reg) + ")");
+            Thread.sleep(100);
+        }
+    }
+
+    @Test
+    void sagaPutsTheAircraftUnderMaintenanceAndReleasesItWhenTheLastHoldEnds() throws Exception {
+        assertThat(partitioner.ownerOf("CS-MNT")).isEqualTo(1);
+        String queue = observeAircraftSagaEvents();
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("CS-MNT", "A320", "2020-01-01", 150))).andExpect(status().isCreated());
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+
+        publishAsMaintenance("requested", first, "CS-MNT");
+        assertThat(sagaEventSeen(queue, "aircraft.aircraft.maintenance-started", first)).isTrue();
+        awaitStatus("CS-MNT", "UNDER_MAINTENANCE");
+
+        publishAsMaintenance("requested", second, "CS-MNT");          // segunda manutenção ao mesmo tempo
+        assertThat(sagaEventSeen(queue, "aircraft.aircraft.maintenance-started", second)).isTrue();
+        publishAsMaintenance("completed", first, "CS-MNT");           // ainda há um hold → continua em manutenção
+        Thread.sleep(1000);
+        assertThat(statusOf("CS-MNT")).isEqualTo("UNDER_MAINTENANCE");
+        publishAsMaintenance("cancelled", second, "CS-MNT");          // último hold → AVAILABLE
+        assertThat(sagaEventSeen(queue, "aircraft.aircraft.released", second)).isTrue();
+        awaitStatus("CS-MNT", "AVAILABLE");
+    }
+
+    @Test
+    void sagaRejectsMaintenanceForAnAircraftInFlight() throws Exception {
+        assertThat(partitioner.ownerOf("CS-MNB")).isEqualTo(1);
+        String queue = observeAircraftSagaEvents();
+        mvc.perform(json(post("/api/v1/aircrafts"), BO, """
+                        {"registrationNumber":"CS-MNB","modelName":"A320","manufacturingDate":"2020-01-01","seatingCapacity":150,"status":"IN_FLIGHT"}"""))
+                .andExpect(status().isCreated());
+        String record = UUID.randomUUID().toString();
+        publishAsMaintenance("requested", record, "CS-MNB");
+        assertThat(sagaEventSeen(queue, "aircraft.aircraft.maintenance-rejected", record)).isTrue();
+        Thread.sleep(500);
+        assertThat(statusOf("CS-MNB")).isEqualTo("IN_FLIGHT");
     }
 }

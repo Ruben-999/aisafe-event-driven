@@ -18,8 +18,15 @@ class MaintenanceDomainTest {
                 List.of("Inspect landing gear"), List.of("A320", "737-800"), T0, "maintenance-r1");
     }
 
+    /** Registo pedido e já aceite pelo Aircraft (ONGOING). */
     private static MaintenanceRecord record() {
-        return MaintenanceRecord.open("cs-tna", "A320", aCheck(),
+        MaintenanceRecord r = requested();
+        r.start(T0.plusSeconds(1));
+        return r;
+    }
+
+    private static MaintenanceRecord requested() {
+        return MaintenanceRecord.request("cs-tna", "A320", aCheck(),
                 new RecordDetails("A-Check", LocalDate.of(2026, 10, 14), 480), ComponentCategory.AIRFRAME, T0, "maintenance-r1");
     }
 
@@ -55,13 +62,16 @@ class MaintenanceDomainTest {
     }
 
     @Test
-    void recordOpensOngoingOnlyForApplicableModels() {
-        MaintenanceRecord r = record();
-        assertThat(r.getStatus()).isEqualTo(RecordStatus.ONGOING);
+    void recordIsRequestedUntilAircraftAcceptsAndOnlyForApplicableModels() {
+        MaintenanceRecord r = requested();
+        assertThat(r.getStatus()).isEqualTo(RecordStatus.REQUESTED);
         assertThat(r.getAircraftRegistration()).isEqualTo("CS-TNA");
-        assertThat(r.getModelName()).isEqualTo("A320");
+        assertThat(r.getVersion()).isZero();
+        assertThat(r.start(T0)).isTrue();
+        assertThat(r.getStatus()).isEqualTo(RecordStatus.ONGOING);
+        assertThat(r.start(T0)).isFalse(); // confirmação repetida não faz nada
 
-        assertThatThrownBy(() -> MaintenanceRecord.open("CS-TOA", "A330-900", aCheck(),
+        assertThatThrownBy(() -> MaintenanceRecord.request("CS-TOA", "A330-900", aCheck(),
                 new RecordDetails("x", LocalDate.now(), 10), ComponentCategory.ENGINE, T0, "r1"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("does not apply");
         assertThatThrownBy(() -> new RecordDetails(" ", LocalDate.now(), 10)).isInstanceOf(IllegalArgumentException.class);
@@ -71,36 +81,53 @@ class MaintenanceDomainTest {
     @Test
     void completeAndCategorizeFollowTheMonolithRules() {
         MaintenanceRecord r = record();
-        r.categorize(ComponentCategory.ENGINE);
-        r.complete(notes());
+        r.categorize(ComponentCategory.ENGINE, T0);
+        r.complete(notes(), T0);
 
         assertThat(r.getStatus()).isEqualTo(RecordStatus.COMPLETED);
         assertThat(r.getCompletion().cost()).isEqualTo(1500.0);
-        assertThatThrownBy(() -> r.complete(notes())).isInstanceOf(RecordStateException.class);
-        assertThatThrownBy(() -> r.categorize(ComponentCategory.AVIONICS)).isInstanceOf(RecordStateException.class);
+        assertThatThrownBy(() -> r.complete(notes(), T0)).isInstanceOf(RecordStateException.class);
+        assertThatThrownBy(() -> r.categorize(ComponentCategory.AVIONICS, T0)).isInstanceOf(RecordStateException.class);
+        assertThatThrownBy(() -> requested().complete(notes(), T0)).isInstanceOf(RecordStateException.class);
         assertThatThrownBy(() -> new CompletionNotes(LocalDate.now(), "x", -1.0, 10, null)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void compensationsOfTheSagas() {
-        MaintenanceRecord opened = record();
-        opened.cancel("aircraft could not be set UNDER_MAINTENANCE");
-        assertThat(opened.getStatus()).isEqualTo(RecordStatus.CANCELLED);
-        assertThat(opened.getCancellationReason()).contains("UNDER_MAINTENANCE");
-        assertThatThrownBy(() -> opened.complete(notes())).isInstanceOf(RecordStateException.class);
+    void compensationOfTheSagaCancelsOnlyAPendingRequest() {
+        MaintenanceRecord pending = requested();
+        assertThat(pending.cancel("Rejected by Aircraft: Aircraft is IN_FLIGHT", T0)).isTrue();
+        assertThat(pending.getStatus()).isEqualTo(RecordStatus.CANCELLED);
+        assertThat(pending.getCancellationReason()).contains("IN_FLIGHT");
+        assertThat(pending.start(T0)).isFalse(); // confirmação tardia ignorada
 
-        MaintenanceRecord completed = record();
-        completed.complete(notes());
-        completed.reopen();
-        assertThat(completed.getStatus()).isEqualTo(RecordStatus.ONGOING);
-        assertThat(completed.getCompletion()).isNull();
-        assertThatThrownBy(completed::reopen).isInstanceOf(RecordStateException.class);
+        assertThat(record().cancel("too late", T0)).isFalse(); // já ONGOING: não se cancela
+    }
+
+    @Test
+    void stateIsRebuiltFromTheEventsAndFromASnapshot() {
+        MaintenanceRecord original = record();
+        original.categorize(ComponentCategory.ENGINE, T0);
+        List<RecordEvent> events = original.pullNewEvents();
+        assertThat(events).hasSize(3).first().isInstanceOf(RecordEvent.MaintenanceRequested.class);
+
+        MaintenanceRecord replayed = MaintenanceRecord.rehydrate(events);
+        assertThat(replayed.getStatus()).isEqualTo(RecordStatus.ONGOING);
+        assertThat(replayed.getComponent()).isEqualTo(ComponentCategory.ENGINE);
+        assertThat(replayed.getVersion()).isEqualTo(2);
+        assertThat(replayed.pullNewEvents()).isEmpty();
+
+        MaintenanceRecord.Snapshot snapshot = replayed.snapshot();
+        replayed.complete(notes(), T0);
+        MaintenanceRecord fromSnapshot = MaintenanceRecord.fromSnapshot(snapshot, replayed.pullNewEvents());
+        assertThat(fromSnapshot.getStatus()).isEqualTo(RecordStatus.COMPLETED);
+        assertThat(fromSnapshot.getVersion()).isEqualTo(3);
     }
 
     @Test
     void versionIsCheckedForOptimisticLocking() {
-        MaintenanceRecord r = record(); // versão null antes de persistir
+        MaintenanceRecord r = record(); // versão 1 (pedido + início)
         assertThatThrownBy(() -> r.requireVersion(null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> r.requireVersion(3L)).isInstanceOf(RecordStateException.class);
+        r.requireVersion(1L);
     }
 }

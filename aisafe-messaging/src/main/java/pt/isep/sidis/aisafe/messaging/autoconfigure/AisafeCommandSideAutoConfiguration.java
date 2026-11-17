@@ -128,4 +128,11 @@ public class AisafeCommandSideAutoConfiguration {
     AisafeMessagingAutoConfiguration.OutboxRelayLifecycle aisafeOutboxRelayLifecycle(OutboxRelay relay, MessagingProperties props) {
         return new AisafeMessagingAutoConfiguration.OutboxRelayLifecycle(relay, props.outboxPollInterval().toMillis());
     }
+
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnClass(name = "org.springframework.web.bind.annotation.RestController")
+    pt.isep.sidis.aisafe.messaging.outbox.OutboxReplayController aisafeOutboxReplayController(Outbox outbox, OutboxRelay relay) {
+        return new pt.isep.sidis.aisafe.messaging.outbox.OutboxReplayController(outbox, relay);
+    }
 }

@@ -40,6 +40,7 @@ public class SecurityConfig {
                         // reencaminhamento não pode cair no denyAll(), senão o cliente recebe 401 em vez de 403.
                         .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.FORWARD).permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/admin/events/replay").hasRole("ADMIN")      // reconstruir projeções (§5.5)
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         // Voos (US212, US213) — como no monólito, só o ATCC
                         .requestMatchers(HttpMethod.POST, "/api/v1/scheduled-flights").hasRole(ATCC)

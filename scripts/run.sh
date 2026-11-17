@@ -45,4 +45,4 @@ if [[ -z "${NO_BUILD:-}" || ! -f "$jar" ]]; then
   (cd "$root" && ./mvnw -q -pl "$module" -am package -DskipTests)
 fi
 echo "$instance ($role) -> http://localhost:$port"
-exec java -jar "$jar"
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -jar "$jar"

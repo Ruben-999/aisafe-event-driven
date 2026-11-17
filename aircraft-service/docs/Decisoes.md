@@ -1,3 +1,19 @@
+# Decisões — Aircraft (A2)
+
+| Decisão | Porquê |
+|---|---|
+| Dona de uma aeronave = hash da matrícula; de um modelo = hash do nome | Unicidade verificada localmente na dona; sem verificação nos pares |
+| Modelos replicados em todas as instâncias de escrita pelos eventos `aircraft.model.*` (`ModelReplicaProjector`) | A dona de uma aeronave precisa do modelo localmente (`@ManyToOne`); só a dona do modelo aceita alterações, por isso não há conflitos |
+| Payload dos eventos = `AircraftView` / `AircraftModelState` (estado completo) | Projeções idempotentes pela versão e tolerantes a reordenação |
+| Projeções em MongoDB com o modelo desnormalizado (fabricante, alcance) | Uma leitura = um documento; atualização em lote quando as especificações mudam |
+| Seeds: cada instância semeia só o que é seu e publica os eventos | As projeções de todas as instâncias ficam com a frota completa sem passos manuais |
+| Timeout dos comandos 3 s no teste / 2 s por omissão → 202 | O pedido HTTP não fica preso quando a dona está em baixo; nada se perde (fila durável) |
+| Perfis `command`/`query` excluem a BD do outro lado | A separação é implantação, não código (Desenho §5.2) |
+
+---
+
+## Decisões do A1 (histórico)
+
 # Aircraft — decisões de desenho
 
 Formato ADR simplificado: contexto, decisão, alternativas, consequências. Complementa o

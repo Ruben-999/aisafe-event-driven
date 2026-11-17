@@ -43,7 +43,7 @@
 | `aircraft.aircraft.status-changed` | US105 — estado alterado por um utilizador | matrícula |
 | `aircraft.aircraft.maintenance-started` | Saga: aeronave passou a UNDER_MAINTENANCE por causa de um registo | matrícula |
 | `aircraft.aircraft.maintenance-rejected` | Saga: a aeronave não pode entrar em manutenção | matrícula |
-| `aircraft.aircraft.released` | Saga: manutenção concluída → AVAILABLE | matrícula |
+| `aircraft.aircraft.released` | Saga: terminou a última manutenção (concluída ou cancelada) → AVAILABLE | matrícula |
 
 Payload `aircraft.model.*`:
 ```json
@@ -89,14 +89,16 @@ Payload (o estado completo; `change` diz o que mudou, para logs):
 | Evento | Quando | aggregateId |
 |---|---|---|
 | `maintenance.template.created` | US115 | id do template |
-| `maintenance.record.requested` | US115a — pedido de abertura (início da Saga) | id do registo |
+| `maintenance.record.requested` | US115a — pedido de abertura (início da Saga); registo REQUESTED | id do registo |
 | `maintenance.record.started` | Saga: o Aircraft aceitou → registo ONGOING | id do registo |
-| `maintenance.record.cancelled` | Saga: o Aircraft recusou ou timeout → compensação | id do registo |
+| `maintenance.record.cancelled` | Saga: o Aircraft recusou ou não respondeu em 30 s → compensação | id do registo |
 | `maintenance.record.completed` | US119 | id do registo |
-| `maintenance.record.reopened` | Saga de conclusão: compensação | id do registo |
 | `maintenance.record.categorized` | US217 | id do registo |
 
-O registo de manutenção usa **Event Sourcing** (Desenho §6.5): estes eventos são também os do *event store*.
+O registo de manutenção usa **Event Sourcing** (Desenho §6.5): estes eventos são também os do *event store*
+(lá guardam só os dados do evento; aqui levam o estado completo do registo depois dele). Estados: `REQUESTED` →
+`ONGOING` → `COMPLETED`, ou `REQUESTED` → `CANCELLED`. Não há `reopened`: a conclusão não precisa de compensação
+porque o Aircraft liberta sempre a aeronave (ver *holds*, Desenho §6.6).
 
 Template:
 ```json

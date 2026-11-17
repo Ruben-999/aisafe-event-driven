@@ -1,5 +1,46 @@
-# Componente Maintenance — AISafe distribuído
+# Maintenance — AISafe A2 (Event Sourcing + Saga por coreografia)
 
+Templates e registos de manutenção (US115–US119, US217–US222). Dois padrões em destaque:
+
+- **Event Sourcing** no registo de manutenção: não há tabela com o estado; o registo é reconstruído a partir dos seus
+  eventos (`RecordEvent`: requested, started, cancelled, completed, categorized) num **event store** append-only
+  (`maintenance_events`, PostgreSQL), com **concorrência otimista** (`UNIQUE(aggregate_id, version)`) e **snapshots**
+  de 20 em 20 eventos. Histórico completo: `GET /api/v1/maintenance-records/{id}/history`; estado num instante
+  passado: `GET /api/v1/maintenance-records/{id}?at=2026-11-17T10:00:00Z`.
+- **Saga por coreografia** com o Aircraft (sem orquestrador): ver [`docs/SD-saga-manutencao-eventos.puml`](docs/SD-saga-manutencao-eventos.puml)
+  e o Desenho §6.6. Abrir responde **201 com o registo REQUESTED**; o Aircraft responde por evento → ONGOING, ou
+  CANCELLED (recusa ou 30 s sem resposta — compensação). Concluir não precisa de compensação (*holds* no Aircraft).
+
+| Lado | Onde | O quê |
+|---|---|---|
+| Escrita (dona da matrícula) | PostgreSQL | event store, templates (replicados), cópias locais `aircraft_ref`/`model_ref`, outbox/inbox, `AircraftSagaReplyHandler`, `RequestTimeoutJob` |
+| Leitura | MongoDB + Redis | `record_view`, `record_history`, `template_view`, `fleet_view`, `flight_view`; alertas US222 calculados na leitura com cache Redis de 30 s invalidada por eventos |
+
+Comandos: `maintenance.record.open|complete|categorize` (chave = matrícula; para um registo existente a matrícula
+vem da projeção) e `maintenance.template.create` (chave = nome). Catálogo em [`../docs/Eventos.md`](../docs/Eventos.md).
+
+## Verificado no sistema real (2026-11-17, Auth + Aircraft r1/r2 + Maintenance r1/r2)
+1. Abrir na CS-TVA (pedido via r2, dona r1) → REQUESTED → ONGOING; CS-TVA UNDER_MAINTENANCE nas duas instâncias do
+   Aircraft. Concluir → COMPLETED e CS-TVA volta a AVAILABLE. Histórico: `v0 requested → v1 started → v2 completed`.
+2. Abrir na CS-TNB (IN_FLIGHT) → CANCELLED, "Rejected by Aircraft: Aircraft is IN_FLIGHT".
+3. Aircraft r2 parado → abrir na CS-TVB → 30 s → CANCELLED (timeout). Aircraft r2 volta → processa `requested` e
+   `cancelled` por ordem → CS-TVB AVAILABLE; a confirmação tardia é ignorada (registo continua CANCELLED).
+
+## Testes
+`MaintenanceSagaIntegrationTest` (5, Testcontainers: RabbitMQ, PostgreSQL, MongoDB, Redis; o Aircraft é simulado por
+eventos) e `MaintenanceDomainTest` (8: reconstrução a partir dos eventos e de um snapshot, regras, compensação).
+Do lado do Aircraft, `AircraftApiIntegrationTest` cobre o participante (holds, recusa, libertação).
+
+## Correr
+```powershell
+cd infra; docker compose --profile infra --profile aircraft --profile maintenance --profile auth up -d; cd ..
+.\scripts\deploy.ps1 -Services auth,aircraft,maintenance     # arranca e faz o replay dos eventos
+```
+Os diagramas `docs/SD-saga-criar-registo`, `SD-saga-concluir` e `SD-alertas` são do A1 (síncrono).
+
+---
+
+# (A1) 
 Templates de manutenção e registos de manutenção das aeronaves (US115–US119, US217–US222). **Templates replicados**
 em todas as réplicas (como os utilizadores do Auth e os modelos do Aircraft). **Registos particionados** por
 réplica (chave = id, UUID), com GET reencaminhado entre réplicas e alterações executadas na réplica dona.

@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import pt.isep.sidis.aisafe.airports.application.DependencyUnavailableException;
-import pt.isep.sidis.aisafe.airports.application.RemoteRejectionException;
 import pt.isep.sidis.aisafe.airports.domain.AirportAlreadyExistsException;
 import pt.isep.sidis.aisafe.airports.domain.AirportNotFoundException;
 import pt.isep.sidis.aisafe.airports.domain.DuplicateFacilityException;
@@ -55,12 +54,6 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ProblemDetail integrity(DataIntegrityViolationException e) {
         return problem(HttpStatus.CONFLICT, "The resource already exists or violates a uniqueness rule.");
-    }
-
-    @ExceptionHandler(RemoteRejectionException.class)
-    public ProblemDetail remoteRejection(RemoteRejectionException e) {
-        HttpStatus status = HttpStatus.resolve(e.status());
-        return problem(status == null ? HttpStatus.BAD_GATEWAY : status, e.getMessage());
     }
 
     @ExceptionHandler(DependencyUnavailableException.class)

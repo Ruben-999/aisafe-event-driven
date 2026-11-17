@@ -2,7 +2,6 @@ package pt.isep.sidis.aisafe.airports.application;
 
 import org.springframework.stereotype.Service;
 import pt.isep.sidis.aisafe.airports.domain.AirportSearchCriteria;
-import pt.isep.sidis.aisafe.airports.infrastructure.remote.OtherComponentsClient;
 
 import java.util.Comparator;
 import java.util.List;
@@ -15,7 +14,7 @@ import java.util.stream.Collectors;
  * Relatórios sobre os aeroportos de todos os shards:
  * <ul>
  *   <li>US210 — mais movimentados por número de rotas: no monólito era um JOIN com a tabela de rotas; agora o
- *       Airports pede ao Routes as contagens já agregadas e junta-as com os aeroportos (composição via API);</li>
+ *       Airports junta as contagens de rotas por aeroporto (port {@link RouteCountDirectory}) com os aeroportos;</li>
  *   <li>US211 — agrupados por região ou país.</li>
  * </ul>
  */
@@ -25,11 +24,11 @@ public class AirportStatsService {
     private static final String UNSPECIFIED = "Unspecified";
 
     private final AirportQueryService airports;
-    private final OtherComponentsClient others;
+    private final RouteCountDirectory routeCounts;
 
-    public AirportStatsService(AirportQueryService airports, OtherComponentsClient others) {
+    public AirportStatsService(AirportQueryService airports, RouteCountDirectory routeCounts) {
         this.airports = airports;
-        this.others = others;
+        this.routeCounts = routeCounts;
     }
 
     public record BusyAirport(String iataCode, String name, long routeCount) {}
@@ -42,9 +41,7 @@ public class AirportStatsService {
             throw new IllegalArgumentException("limit must be a positive integer.");
         }
         Aggregated<List<AirportView>> all = airports.search(AirportSearchCriteria.all());
-        Map<String, Long> counts = others.routeCountsByAirport().stream()
-                .filter(c -> c.iataCode() != null)
-                .collect(Collectors.toMap(c -> c.iataCode().toUpperCase(), RouteCount::routeCount, Long::sum));
+        Map<String, Long> counts = routeCounts.routeCountsByAirport();
         var ranked = all.value().stream()
                 .map(a -> new BusyAirport(a.iataCode(), a.name(), counts.getOrDefault(a.iataCode(), 0L)))
                 .sorted(Comparator.comparingLong(BusyAirport::routeCount).reversed().thenComparing(BusyAirport::iataCode));

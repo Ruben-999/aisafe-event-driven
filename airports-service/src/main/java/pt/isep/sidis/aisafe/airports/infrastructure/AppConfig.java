@@ -26,7 +26,7 @@ public class AppConfig {
         return new OpenAPI()
                 .info(new Info().title("AISafe — Airports component").version("v1")
                         .description("Airports, runways, certifications, facilities (sharded per replica by IATA code, "
-                                + "GETs forwarded to peers, writes executed on the owner replica). Get a token from the Auth component (POST /api/auth/login) and use "
+                                + "GETs forwarded to peers, writes executed on the owner replica). Get a token from the Auth component (POST /api/v1/auth/login) and use "
                                 + "the Authorize button. Headers X-Served-By / X-Partial-Result show the "
                                 + "distributed behaviour."))
                 .addSecurityItem(new SecurityRequirement().addList(SCHEME))

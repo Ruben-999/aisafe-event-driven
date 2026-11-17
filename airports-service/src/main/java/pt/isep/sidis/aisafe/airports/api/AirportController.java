@@ -43,7 +43,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Airports", description = "US106–US109, US106a, US207, US208, US210, US211")
 @RestController
-@RequestMapping("/api/airports")
+@RequestMapping("/api/v1/airports")
 public class AirportController {
 
     private final AirportCommandService commands;

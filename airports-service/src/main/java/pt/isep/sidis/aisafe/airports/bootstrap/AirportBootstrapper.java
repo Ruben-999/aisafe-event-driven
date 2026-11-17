@@ -54,7 +54,7 @@ public class AirportBootstrapper implements CommandLineRunner {
 
     public AirportBootstrapper(AirportRepository airports,
                                @Value("${aisafe.bootstrap.seed-set:}") String seedSet,
-                               @Value("${aisafe.replica.id}") String replicaId) {
+                               @Value("${aisafe.instance.id}") String replicaId) {
         this.airports = airports;
         this.seedSet = seedSet == null ? "" : seedSet.trim();
         this.replicaId = replicaId;

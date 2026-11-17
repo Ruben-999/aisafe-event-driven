@@ -1,0 +1,89 @@
+@startuml Maintenance-DM
+!pragma layout smetana
+title Maintenance — Modelo de Domínio
+skinparam packageStyle rectangle
+hide empty methods
+
+package "MaintenanceTemplate Aggregate (REPLICADO em todas as réplicas, LWW)" {
+  class MaintenanceTemplate <<Entity>> <<Aggregate Root>> {
+    id : String  {UUID derivado do nome normalizado}
+    name : String
+    checklist : List<String>
+    applicableModels : List<String>  {nomes de modelo do Aircraft}
+    updatedAt : Instant
+    originReplica : String
+    --
+    appliesTo(modelName)
+    isOlderThan(updatedAt, origin)
+  }
+  class MaintenanceInterval <<Value Object>> {
+    flightHours : Integer
+    calendarDays : Integer
+  }
+  enum TemplateType {
+    INSPECTION
+    SCHEDULED_MAINTENANCE
+    OVERHAUL
+  }
+  MaintenanceTemplate *-- "1" MaintenanceInterval
+  MaintenanceTemplate --> "1" TemplateType
+}
+
+package "MaintenanceRecord Aggregate (PARTICIONADO por réplica, chave = id)" {
+  class MaintenanceRecord <<Entity>> <<Aggregate Root>> {
+    id : String  {UUID}
+    aircraftRegistration : String
+    modelName : String  {snapshot na abertura}
+    templateId : String
+    homeReplica : String
+    cancellationReason : String
+    version : Long
+    --
+    open(...)  {T1 da Saga}
+    complete(notes)  {T1 da Saga de conclusão}
+    categorize(component)
+    cancel(reason)  {compensação C1 de abrir}
+    reopen()  {compensação C1 de concluir}
+  }
+  class RecordDetails <<Value Object>> {
+    description : String
+    startDate : LocalDate
+    expectedDurationMinutes : Integer
+  }
+  class CompletionNotes <<Value Object>> {
+    completionDate : LocalDate
+    notes : String
+    cost : Double
+    actualDurationMinutes : Integer
+    aircraftFlightHoursAtCompletion : Double
+  }
+  enum RecordStatus {
+    ONGOING
+    COMPLETED
+    CANCELLED
+  }
+  enum ComponentCategory {
+    ENGINE
+    AIRFRAME
+    AVIONICS
+    INTERIOR
+    EXTERIOR
+  }
+  MaintenanceRecord *-- "1" RecordDetails
+  MaintenanceRecord *-- "0..1" CompletionNotes
+  MaintenanceRecord --> "1" RecordStatus
+  MaintenanceRecord --> "1" ComponentCategory
+}
+
+MaintenanceRecord ..> MaintenanceTemplate : templateId\n(referência por identidade)
+
+class "Aircraft\n(outro bounded context)" as Aircraft <<external>>
+MaintenanceRecord ..> Aircraft : aircraftRegistration\n(REST: validar, mudar estado)
+MaintenanceTemplate ..> Aircraft : applicableModels\n(REST: modelo existe?)
+
+note bottom of MaintenanceRecord
+  ONGOING --complete--> COMPLETED --reopen (compensação)--> ONGOING
+  ONGOING --cancel (compensação)--> CANCELLED
+  COMPLETED e CANCELLED não aceitam categorize/complete
+end note
+@enduml

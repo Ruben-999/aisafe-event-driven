@@ -1,0 +1,80 @@
+@startuml Airports-DM
+!pragma layout smetana
+title Airports — Modelo de Domínio
+skinparam packageStyle rectangle
+hide empty methods
+
+package "Airport Aggregate (particionado por réplica, chave = IATA)" {
+  class Airport <<Entity>> <<Aggregate Root>> {
+    status : AirportState
+    homeReplica : String
+    createdAt : Instant
+    updatedAt : Instant
+    version : Long
+  }
+  class IataCode <<Value Object>> <<Identity>> {
+    code : String {[A-Z]{3}}
+  }
+  class AirportDetails <<Value Object>> {
+    name, city, country : String
+    region : String [0..1]
+    timezone : ZoneId
+    latitude : -90..90
+    longitude : -180..180
+  }
+  enum AirportState <<Value Object>> {
+    OPERATIONAL
+    CLOSED
+    UNDER_MAINTENANCE
+  }
+  class Runway <<Value Object>> {
+    name : String
+    length : double > 0 (m)
+    orientation : String
+  }
+  class ModelCertification <<Value Object>> {
+    manufacturer : String
+    modelName : String
+  }
+  class Facility <<Value Object>> {
+    type : String
+    identifier : String
+    description : String [0..1]
+  }
+  class Photo <<Value Object>> {
+    url : String
+    caption : String [0..1]
+  }
+  class OperatingHours <<Value Object>> {
+    operates24Hours : boolean
+    opens, closes : LocalTime
+  }
+  class AirportContact <<Value Object>> {
+    type : String
+    value : String
+    description : String [0..1]
+  }
+}
+
+Airport "1" *-- "1" IataCode : identificado por >
+Airport "1" *-- "1" AirportDetails
+Airport "*" --> "1" AirportState : está em >
+Airport "1" *-- "1..*" Runway
+Airport "1" *-- "*" ModelCertification : certifica >
+Airport "1" *-- "*" Facility
+Airport "1" *-- "*" Photo
+Airport "1" *-- "0..1" OperatingHours
+Airport "1" *-- "*" AirportContact
+
+note right of ModelCertification
+  Só a identidade do modelo.
+  O modelo pertence ao componente
+  Aircraft e é validado pela API dele.
+end note
+
+note bottom of Airport
+  Invariantes: ≥ 1 pista; certificações e instalações
+  (tipo + identificador) sem repetição; não pode passar
+  para o estado em que já está.
+end note
+@enduml

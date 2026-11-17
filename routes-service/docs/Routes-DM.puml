@@ -1,0 +1,56 @@
+@startuml Routes-DM
+!pragma layout smetana
+title Routes — Modelo de Domínio
+skinparam packageStyle rectangle
+hide empty methods
+
+package "FlightRoute Aggregate (particionado por réplica, chave = RouteId)" {
+  class FlightRoute <<Entity>> <<Aggregate Root>> {
+    distanceKm : Double  {snapshot na criação}
+    estimatedFlightTimeMinutes : Integer
+    homeReplica : String
+    createdAt : Instant
+    version : Long
+    --
+    updateDetails(range, capacity, time)
+    changeStatus(status)
+  }
+  class RouteId <<Value Object>> <<Identity>> {
+    value : UUID
+  }
+  class RouteRequirements <<Value Object>> {
+    minRangeKm : Double > 0
+    minCapacity : Integer > 0
+    --
+    isMetBy(range, capacity) : boolean
+  }
+  enum RouteStatus <<Value Object>> {
+    ACTIVE
+    INACTIVE
+  }
+  class RouteHistory <<Value Object>> {
+    changedAt : Instant
+    description : String
+    previous* / new* [0..1]
+  }
+}
+
+class IataCode <<Value Object>> {
+  code : String {[A-Z]{3}}
+}
+
+class "Airport\n(componente Airports)" as Airport <<External>>
+
+FlightRoute *-- "1" RouteId : identificado por >
+FlightRoute *-- "1" RouteRequirements
+FlightRoute --> "1" RouteStatus
+FlightRoute *-- "1..*" RouteHistory : histórico (US111) >
+FlightRoute --> "1" IataCode : origem
+FlightRoute --> "1" IataCode : destino
+IataCode ..> Airport : referência por identidade\n(GET /api/airports/{iata})
+
+note bottom of FlightRoute
+  Invariantes: origem ≠ destino; par origem-destino único (shard + pares);
+  nasce ACTIVE; histórico só cresce.
+end note
+@enduml

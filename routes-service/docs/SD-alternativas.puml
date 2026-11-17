@@ -1,0 +1,19 @@
+@startuml SD-alternativas
+title US216 — Rotas alternativas sobre a rede de todos os shards
+autonumber
+actor ATCC
+participant "Routes r1\n:RouteNetworkService" as N
+participant "Airports" as A
+database "pg-routes-r1" as DB1
+participant "Routes r2\n(/internal)" as P
+participant ":MinStopsRouteSearch\n(Strategy, BFS)" as BFS
+
+ATCC -> N : GET /api/routes/alternatives?origin=LIS&destination=JFK
+N -> A : GET /api/airports/LIS, /JFK (validar; Airports em baixo → continua)
+N -> DB1 : rotas ACTIVE locais (ex.: LIS→MAD, LIS→OPO, ...)
+N -> P : GET /internal/routes?activeOnly=true (mTLS)
+P --> N : rotas ACTIVE do shard r2 (ex.: MAD→JFK, MAD→LHR, LHR→JFK)
+N -> BFS : search(rede agregada, LIS, JFK)
+BFS --> N : [LIS→MAD (r1), MAD→JFK (r2)] — 1 escala
+N --> ATCC : 200 itinerários (+ X-Partial-Result se r2 não respondeu)
+@enduml

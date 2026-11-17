@@ -1,0 +1,30 @@
+@startuml SD-get-reencaminhado
+title US113/US112 — Rota guardada noutra réplica (GET reencaminhado e alteração na dona)
+autonumber
+actor ATCC
+participant "Routes r2\n:RouteController" as R2
+database "pg-routes-r2" as DB2
+participant "Routes r1\n:InternalPeerController" as R1
+database "pg-routes-r1" as DB1
+
+ATCC -> R2 : GET /api/routes/{id}
+R2 -> DB2 : findById(id) → vazio
+R2 -> R1 : GET /internal/routes/{id} (mTLS, em paralelo para todos os pares, com prazo)
+R1 -> DB1 : findById(id)
+R1 --> R2 : 200 RouteView (homeReplica=routes-r1)
+R2 --> ATCC : 200 + X-Served-By: routes-r1, X-Partial-Result: false
+
+ATCC -> R2 : PATCH /api/routes/{id} {"status":"INACTIVE"}
+R2 -> DB2 : rota não está aqui
+R2 -> R1 : PATCH /internal/routes/{id} (mesmo X-Request-Id)
+R1 -> DB1 : changeStatus + histórico "Route deactivated."
+alt dona recusa (ex.: já está INACTIVE)
+  R1 --> R2 : 409
+  R2 --> ATCC : 409 (recusa da dona, sem alteração)
+else
+  R1 --> R2 : 200 RouteView
+  R2 --> ATCC : 200 + X-Served-By: routes-r1
+end
+
+note over R2, R1 : a API /internal só responde com dados locais e nunca reencaminha → sem ciclos.\nPar em baixo → resposta parcial (pesquisas) ou 404 com "partial": true (GET por id).
+@enduml

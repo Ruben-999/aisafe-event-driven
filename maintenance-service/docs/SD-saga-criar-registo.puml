@@ -1,0 +1,45 @@
+@startuml SD-saga-criar-registo
+title US115a — Abrir registo de manutenção: Saga com compensação (C4+1)
+autonumber
+actor "Técnico" as U
+participant "Maintenance r1\n:MaintenanceRecordController" as C
+participant ":RecordCommandService\n(orquestrador da Saga)" as S
+database "pg-maintenance-r1" as DB
+participant "Aircraft\n(r1 ou r2, round robin,\nfailover, circuit breaker)" as A
+
+U -> C : POST /api/maintenance-records\n{aircraftRegistration, templateId, ...} (JWT TECH)
+C -> S : open(...)
+== Validações (sem efeitos) ==
+S -> A : GET /api/aircrafts/{reg} (mTLS)
+alt Aircraft todo em baixo
+  S --> C : 503 — nada gravado, nada a compensar
+else aeronave não existe
+  S --> C : 422
+else IN_FLIGHT ou INACTIVE
+  S --> C : 409
+end
+S -> DB : template existe e aplica-se ao modelo? (replicado, local)
+alt não
+  S --> C : 422
+end
+== T1 (local) ==
+S -> DB : save(registo ONGOING, modelName snapshot, homeReplica=r1)
+alt aeronave já UNDER_MAINTENANCE
+  S --> C : 201, X-Aircraft-Status-Action: KEPT_UNDER_MAINTENANCE (T2 dispensado)
+else
+  == T2 (remoto) ==
+  S -> A : PATCH /api/aircrafts/{reg}/status\n{status: UNDER_MAINTENANCE, version: v}
+  opt 409 versão desatualizada
+    S -> A : GET /api/aircrafts/{reg} (nova versão)
+    S -> A : PATCH ... (1 nova tentativa)
+  end
+  alt T2 OK
+    S --> C : 201, X-Aircraft-Status-Action: SET_UNDER_MAINTENANCE
+  else T2 falhou (Aircraft em baixo / 409 persistente)
+    == C1 compensação (local) ==
+    S -> DB : registo.cancel("Saga compensated: ...") → CANCELLED
+    S --> C : 503/409 {recordId, compensation: "record CANCELLED"}
+  end
+end
+C --> U : resposta
+@enduml

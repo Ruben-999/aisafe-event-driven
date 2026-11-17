@@ -1,0 +1,31 @@
+@startuml SD-criar-rota
+title US110 — Criar rota (validação no Airports e unicidade nos pares)
+autonumber
+actor ATCC
+participant "Routes r1\n:RouteController" as C
+participant ":RouteCommandService" as S
+database "pg-routes-r1" as DB
+participant "Routes r2\n(/internal)" as P
+participant "Airports\n(r1 ou r2, round robin)" as A
+
+ATCC -> C : POST /api/routes {originIata, destinationIata, tempo, requisitos}\n(JWT role=ATCC)
+C -> S : create(...)
+S -> S : validar IATA, origem ≠ destino, requisitos (400)
+S -> DB : par origem-destino já existe aqui?
+S -> P : GET /internal/routes?origin=&destination= (mTLS)
+alt já existe noutro shard
+  S --> C : 409 "stored on replica routes-r2"
+else par em baixo
+  note right of S : cria na mesma e assinala\nX-Uniqueness-Check: partial (AP)
+end
+S -> A : GET /api/airports/{origem} (mTLS, failover, circuit breaker)
+S -> A : GET /api/airports/{destino}
+alt aeroporto não existe / não OPERATIONAL
+  S --> C : 422
+else Airports todo em baixo
+  S --> C : 503 (sem coordenadas não há distância)
+end
+S -> S : distância = Haversine(coordenadas)
+S -> DB : save(FlightRoute ACTIVE, homeReplica=routes-r1, histórico "Route created.")
+C --> ATCC : 201 Created + Location + X-Served-By: routes-r1
+@enduml

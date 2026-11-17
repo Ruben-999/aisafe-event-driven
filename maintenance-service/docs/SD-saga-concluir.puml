@@ -1,0 +1,37 @@
+@startuml SD-saga-concluir
+title US119 — Concluir manutenção: comando na réplica dona + Saga com compensação
+autonumber
+actor "Técnico" as U
+participant "Maintenance r2" as R2
+participant "Maintenance r1\n(dona do registo)" as R1
+database "pg-maintenance-r1" as DB
+participant "Aircraft" as A
+
+U -> R2 : PATCH /api/maintenance-records/{id}/complete\nIf-Match: "0" {notes, cost}
+R2 -> R2 : registo não está aqui
+R2 -> R1 : POST /internal/maintenance-records/{id}/commands\n{COMPLETE, version 0} (mTLS)
+== T1 (local na dona) ==
+R1 -> DB : versão confere? complete(notes) → COMPLETED
+alt versão desatualizada
+  R1 --> R2 : 409
+end
+== Há outra manutenção em curso desta aeronave? ==
+R1 -> DB : outros ONGOING locais
+R1 -> R2 : GET /internal/maintenance-records?aircraft=&status=ONGOING (fan-out paralelo)
+alt há outra em curso
+  R1 --> R2 : 200, KEPT_UNDER_MAINTENANCE
+else um par não respondeu
+  R1 --> R2 : 200, UNCHANGED_PEERS_UNAVAILABLE\n(não arrisca libertar a aeronave)
+else nenhuma
+  == T2 (remoto) ==
+  R1 -> A : GET /api/aircrafts/{reg} + PATCH status AVAILABLE (versão lida)
+  alt OK
+    R1 --> R2 : 200, SET_AVAILABLE
+  else Aircraft em baixo
+    == C1 compensação ==
+    R1 -> DB : registo.reopen() → ONGOING (versão + 1)
+    R1 --> R2 : 503 {compensation: "record reopened"}
+  end
+end
+R2 --> U : resposta + X-Served-By: maintenance-r1
+@enduml

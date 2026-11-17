@@ -1,0 +1,39 @@
+@startuml SD-certificar-modelo
+title US106a — Certificar um modelo num aeroporto guardado noutra réplica (Aircraft + réplica dona)
+autonumber
+actor "Backoffice / ATCC" as U
+participant "Airports r1\n:AirportController" as C
+participant ":AirportCommandService" as S
+participant "Aircraft\n(r1 ou r2, round robin)" as AC
+database "pg-airports-r1" as DB1
+participant "Airports r2\n:InternalPeerController" as P2
+database "pg-airports-r2" as DB2
+
+U -> C : POST /api/airports/JFK/certifications\n{manufacturer: Embraer, modelName: E195-E2}
+C -> S : execute(JFK, CERTIFY_MODEL)
+S -> S : command.validate() → 400 se inválido
+S -> AC : GET /api/aircraft-models/E195-E2 (mTLS)
+alt modelo existe e é desse fabricante
+  AC --> S : 200 {modelName, manufacturer}
+else não existe / outro fabricante
+  AC --> S : 404 / dados diferentes
+  S --> C : 422 Unprocessable Content
+else Aircraft todo em baixo (failover esgotado / circuito aberto)
+  S --> C : 503 (correção > disponibilidade nesta operação)
+end
+S -> DB1 : findById(JFK)
+DB1 --> S : vazio (não é a réplica dona)
+S -> P2 : POST /internal/airports/JFK/commands {CERTIFY_MODEL}
+P2 -> DB2 : findById(JFK); airport.certify(...); save
+alt certificação nova
+  P2 --> S : 200 AirportView
+  C --> U : 200, X-Served-By: airports-r2
+else já certificado
+  P2 --> S : 409
+  C --> U : 409 (mensagem da dona)
+end
+note over C, P2
+  O mesmo X-Request-Id aparece na auditoria de
+  airports-r1, aircraft-rX e airports-r2.
+end note
+@enduml

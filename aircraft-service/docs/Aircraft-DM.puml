@@ -1,0 +1,75 @@
+@startuml Aircraft-DM
+!pragma layout smetana
+title Aircraft — Modelo de Domínio
+skinparam packageStyle rectangle
+hide empty methods
+
+package "AircraftModel Aggregate (replicado em todas as réplicas)" {
+  class AircraftModel <<Entity>> <<Aggregate Root>> {
+    modelName : String  <<Identity>>
+    revision : long
+    updatedAt : Instant
+    originReplica : String
+  }
+  enum Manufacturer <<Value Object>> {
+    AIRBUS
+    BOEING
+    EMBRAER
+  }
+  class ModelSpecifications <<Value Object>> {
+    standardCapacity : int > 0
+    fuelCapacity : double > 0
+    maximumRange : double > 0
+    cruisingSpeed : double > 0
+  }
+  class ModelImage <<Value Object>> {
+    data : String (URL ou Base64)
+  }
+}
+
+package "Aircraft Aggregate (particionado por réplica)" {
+  class Aircraft <<Entity>> <<Aggregate Root>> {
+    homeReplica : String
+    createdAt : Instant
+    updatedAt : Instant
+    version : Long
+  }
+  class RegistrationNumber <<Value Object>> <<Identity>> {
+    number : String {[A-Z]{1,3}-[A-Z0-9]{3,5}}
+  }
+  class ManufacturingDate <<Value Object>> {
+    date : LocalDate (não futura)
+  }
+  class SeatingCapacity <<Value Object>> {
+    totalSeats : 1..1000
+  }
+  enum AircraftStatus <<Value Object>> {
+    AVAILABLE
+    IN_FLIGHT
+    UNDER_MAINTENANCE
+    INACTIVE
+  }
+}
+
+AircraftModel "1" *-- "1" Manufacturer
+AircraftModel "1" *-- "1" ModelSpecifications
+AircraftModel "1" *-- "0..1" ModelImage
+Aircraft "1" *-- "1" RegistrationNumber : identificada por >
+Aircraft "1" *-- "1" ManufacturingDate
+Aircraft "1" *-- "1" SeatingCapacity
+Aircraft "*" --> "1" AircraftStatus : está em >
+Aircraft "*" --> "1" AircraftModel : é do modelo >
+
+note right of AircraftModel
+  revision = versão replicada (If-Match, US201).
+  updatedAt + originReplica decidem conflitos
+  entre réplicas (last-writer-wins).
+end note
+
+note right of Aircraft
+  Vive só no shard da réplica que a registou
+  (homeReplica). GETs noutras réplicas são
+  reencaminhados aos pares.
+  version = optimistic locking (US105).
+end note
+@enduml

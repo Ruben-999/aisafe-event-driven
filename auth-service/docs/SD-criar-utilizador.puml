@@ -1,0 +1,24 @@
+@startuml SD-criar-utilizador
+title Criar utilizador e propagar às réplicas pares
+autonumber
+actor Admin
+participant "Auth r1\n:UserController" as C
+participant ":UserManagementService" as S
+database "pg-auth-r1" as DB1
+participant ":UserReplicationService\n(@Async)" as R
+participant "Auth r2\n:InternalReplicationController" as P
+database "pg-auth-r2" as DB2
+
+Admin -> C : POST /api/auth/users {username, password, role}\n(JWT com role=ADMIN)
+C -> S : create(...)
+S -> DB1 : existsById? → save(SystemUser)\n(updatedAt=agora, origin=auth-r1)
+S ->> R : propagate(user)
+C --> Admin : 201 Created (não espera pelos pares)
+
+loop para cada par (até 3 tentativas, backoff 0,5 s → 1 s)
+  R -> P : PUT /internal/users/{username}\nHTTPS + mTLS (certificado aisafe-auth-r1)
+  P -> DB2 : apply (last-writer-wins)
+  P --> R : 200 {result: CREATED | UPDATED | IGNORED}
+end
+note over R : se o par estiver em baixo, desiste;\na anti-entropia trata da convergência
+@enduml

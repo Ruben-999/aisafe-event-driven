@@ -1,0 +1,28 @@
+@startuml SD-alertas
+title US222 — Alertas de manutenção calculados no pedido (sem scheduler, sem líder)
+autonumber
+actor "ATCC / Supervisor" as U
+participant "Maintenance r1\n:ReportService" as S
+participant "Maintenance r2\n(/internal)" as P
+participant "Aircraft" as A
+participant "Flight Ops" as F
+
+U -> S : GET /api/maintenance-records/alerts
+S -> A : GET /api/aircrafts?page=&size=100 (frota de todos os shards)
+alt Aircraft todo em baixo
+  S --> U : 503 (sem frota não há alertas)
+end
+S -> F : GET /api/scheduled-flights/stats/by-aircraft
+alt Flight Ops em baixo
+  note right of S : avalia só por dias\nflightHoursCheck = UNAVAILABLE
+end
+S -> S : registos COMPLETED locais
+S -> P : GET /internal/maintenance-records?status=COMPLETED
+alt par em baixo
+  note right of S : X-Partial-Result: true
+end
+loop aeronave (exceto INACTIVE) × template aplicável ao modelo
+  S -> S : última manutenção concluída com esse template\nNEVER_PERFORMED / CALENDAR_DAYS / FLIGHT_HOURS
+end
+S --> U : 200 {alerts[], flightHoursCheck, aircraftChecked}
+@enduml

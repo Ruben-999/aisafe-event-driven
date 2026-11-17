@@ -7,10 +7,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import pt.isep.sidis.aisafe.maintenance.application.RemoteData.AircraftInfo;
 import pt.isep.sidis.aisafe.maintenance.domain.*;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.peers.PeerClient;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.peers.PeerFanOut;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.peers.ReplicaProperties;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.remote.OtherComponentsClient;
+import pt.isep.sidis.aisafe.maintenance.infrastructure.InstanceProperties;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -27,11 +24,15 @@ import java.util.Optional;
  * Se T2 falhar → <b>C1: cancelar o registo</b> (fica CANCELLED com o motivo) e devolver o erro.</p>
  *
  * <p><b>Saga "concluir manutenção" (US119)</b> — executada na réplica dona. T1: concluir o registo (local);
- * T2: se a aeronave não tiver outras manutenções em curso (em nenhum shard), pô-la AVAILABLE no Aircraft.
+ * T2: se a aeronave não tiver outras manutenções em curso, pô-la AVAILABLE no Aircraft.
  * Se T2 falhar → <b>C1: reabrir o registo</b> e devolver o erro.</p>
  *
  * <p>Sem transação à volta das chamadas remotas: cada passo local é commitado antes de ir à rede (nunca se segura
  * uma ligação à BD à espera do Aircraft). Categorizar (US217) também é executado na réplica dona.</p>
+ *
+ * <p><b>Fase 0 do A2:</b> sem reencaminhamento entre réplicas e com o Aircraft atrás do port {@link AircraftGateway}.
+ * Na versão final o registo passa a Event Sourcing, a dona é escolhida pela matrícula (todos os registos de uma
+ * aeronave na mesma instância) e as Sagas passam a coreografia por eventos.</p>
  */
 @Service
 public class RecordCommandService {
@@ -40,20 +41,16 @@ public class RecordCommandService {
 
     private final MaintenanceRecordRepository records;
     private final MaintenanceTemplateRepository templates;
-    private final PeerClient peerClient;
-    private final PeerFanOut fanOut;
-    private final OtherComponentsClient others;
+    private final AircraftGateway others;
     private final Clock clock;
     private final String replicaId;
     private final TransactionTemplate transactions;
 
     public RecordCommandService(MaintenanceRecordRepository records, MaintenanceTemplateRepository templates,
-                                PeerClient peerClient, PeerFanOut fanOut, OtherComponentsClient others, Clock clock,
-                                ReplicaProperties replica, PlatformTransactionManager transactionManager) {
+                                AircraftGateway others, Clock clock,
+                                InstanceProperties replica, PlatformTransactionManager transactionManager) {
         this.records = records;
         this.templates = templates;
-        this.peerClient = peerClient;
-        this.fanOut = fanOut;
         this.others = others;
         this.clock = clock;
         this.replicaId = replica.id();
@@ -118,25 +115,9 @@ public class RecordCommandService {
 
     public Aggregated<CommandResult> execute(String id, RecordCommand command) {
         String key = RecordQueryService.validId(id);
-        validate(command);
-        Optional<CommandResult> local = executeLocally(key, command);
-        if (local.isPresent()) {
-            return Aggregated.local(local.get(), replicaId);
-        }
-        var remote = fanOut.askAllOnce("forward " + command.type() + " " + key, p -> {
-            try {
-                return peerClient.execute(p, key, command).<Object>map(v -> v).orElse(null);
-            } catch (RemoteRejectionException rejected) {
-                return rejected; // o par é o dono mas recusou, ou a Saga lá foi compensada
-            }
-        });
-        for (Object outcome : remote.responses().values()) {
-            if (outcome instanceof RemoteRejectionException rejected) throw rejected;
-            CommandResult result = (CommandResult) outcome;
-            log.info("{} of record {} forwarded to owner replica {}", command.type(), key, result.record().homeReplica());
-            return new Aggregated<>(result, remote.unavailable(), result.record().homeReplica());
-        }
-        throw new NotFoundException("Maintenance record '" + key + "'", remote.unavailable());
+        CommandResult result = executeLocally(key, command)
+                .orElseThrow(() -> new NotFoundException("Maintenance record '" + key + "'", java.util.List.of()));
+        return Aggregated.local(result, replicaId);
     }
 
     /** Executa o comando só se o registo estiver neste shard (usado também pela API interna). */
@@ -181,17 +162,11 @@ public class RecordCommandService {
         });
         log.info("Saga[complete {}] T1 done: record {} COMPLETED", registration, id);
 
-        // Decisão do T2: só se liberta a aeronave se não houver outras manutenções em curso em NENHUM shard.
+        // Decisão do T2: só se liberta a aeronave se não houver outras manutenções em curso (todas nesta instância,
+        // pela chave de partição = matrícula).
         RecordSearchCriteria ongoing = new RecordSearchCriteria(registration, null, RecordStatus.ONGOING, null, null);
-        boolean otherOngoingHere = records.search(ongoing).stream().anyMatch(r -> !r.getId().equals(id));
-        var remote = fanOut.askAll("ongoing maintenance of " + registration, p -> peerClient.search(p, ongoing));
-        boolean otherOngoingElsewhere = remote.responses().values().stream().anyMatch(list -> !list.isEmpty());
-        if (otherOngoingHere || otherOngoingElsewhere) {
+        if (records.search(ongoing).stream().anyMatch(r -> !r.getId().equals(id))) {
             return new CommandResult(completed, "KEPT_UNDER_MAINTENANCE");
-        }
-        if (!remote.unavailable().isEmpty()) {
-            // Não dá para confirmar que não há outra manutenção em curso no shard que não respondeu: não arriscar.
-            return new CommandResult(completed, "UNCHANGED_PEERS_UNAVAILABLE");
         }
 
         // T2 (remoto): aeronave AVAILABLE no Aircraft.

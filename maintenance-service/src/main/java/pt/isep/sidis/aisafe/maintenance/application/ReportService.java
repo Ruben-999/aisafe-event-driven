@@ -7,7 +7,6 @@ import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceTemplate;
 import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceTemplateRepository;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordSearchCriteria;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordStatus;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.remote.OtherComponentsClient;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -28,11 +27,11 @@ public class ReportService {
 
     private final RecordQueryService records;
     private final MaintenanceTemplateRepository templates;
-    private final OtherComponentsClient others;
+    private final AircraftGateway others;
     private final Clock clock;
 
     public ReportService(RecordQueryService records, MaintenanceTemplateRepository templates,
-                         OtherComponentsClient others, Clock clock) {
+                         AircraftGateway others, Clock clock) {
         this.records = records;
         this.templates = templates;
         this.others = others;

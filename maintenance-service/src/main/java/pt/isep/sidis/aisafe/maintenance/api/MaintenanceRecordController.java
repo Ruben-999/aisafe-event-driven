@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.*;
 import pt.isep.sidis.aisafe.maintenance.api.dto.MaintenanceDtos.CategorizeRequest;
 import pt.isep.sidis.aisafe.maintenance.api.dto.MaintenanceDtos.CompleteRecordRequest;
 import pt.isep.sidis.aisafe.maintenance.api.dto.MaintenanceDtos.CreateRecordRequest;
+import pt.isep.sidis.aisafe.maintenance.application.AircraftGateway;
 import pt.isep.sidis.aisafe.maintenance.application.*;
 import pt.isep.sidis.aisafe.maintenance.application.ReportService.AlertReport;
 import pt.isep.sidis.aisafe.maintenance.application.ReportService.CostReport;
@@ -21,7 +22,6 @@ import pt.isep.sidis.aisafe.maintenance.application.ReportService.TurnaroundItem
 import pt.isep.sidis.aisafe.maintenance.domain.ComponentCategory;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordSearchCriteria;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordStatus;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.remote.OtherComponentsClient;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -31,7 +31,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Maintenance records", description = "US115a, US116, US117, US119, US217–US222")
 @RestController
-@RequestMapping("/api/maintenance-records")
+@RequestMapping("/api/v1/maintenance-records")
 public class MaintenanceRecordController {
 
     static final String SAGA_HEADER = "X-Aircraft-Status-Action";
@@ -39,10 +39,10 @@ public class MaintenanceRecordController {
     private final RecordCommandService commands;
     private final RecordQueryService queries;
     private final ReportService reports;
-    private final OtherComponentsClient others;
+    private final AircraftGateway others;
 
     public MaintenanceRecordController(RecordCommandService commands, RecordQueryService queries, ReportService reports,
-                                       OtherComponentsClient others) {
+                                       AircraftGateway others) {
         this.commands = commands;
         this.queries = queries;
         this.reports = reports;

@@ -7,7 +7,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import pt.isep.sidis.aisafe.maintenance.application.RemoteData.AircraftInfo;
 import pt.isep.sidis.aisafe.maintenance.domain.*;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.remote.OtherComponentsClient;
 
 import java.time.LocalDate;
 import java.util.Optional;
@@ -35,7 +34,7 @@ class MaintenanceSagaTest {
     private MaintenanceRecordRepository records;
 
     @MockitoBean
-    private OtherComponentsClient others;
+    private AircraftGateway others;
 
     @BeforeEach
     void clean() {

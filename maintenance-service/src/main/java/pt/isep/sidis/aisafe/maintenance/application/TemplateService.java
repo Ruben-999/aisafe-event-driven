@@ -3,8 +3,7 @@ package pt.isep.sidis.aisafe.maintenance.application;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import pt.isep.sidis.aisafe.maintenance.domain.*;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.peers.ReplicaProperties;
-import pt.isep.sidis.aisafe.maintenance.infrastructure.remote.OtherComponentsClient;
+import pt.isep.sidis.aisafe.maintenance.infrastructure.InstanceProperties;
 
 import java.time.Clock;
 import java.util.List;
@@ -17,15 +16,12 @@ import java.util.List;
 public class TemplateService {
 
     private final MaintenanceTemplateRepository repository;
-    private final TemplateReplicationService replication;
-    private final OtherComponentsClient others;
+    private final AircraftGateway others;
     private final Clock clock;
     private final String replicaId;
 
-    public TemplateService(MaintenanceTemplateRepository repository, TemplateReplicationService replication,
-                           OtherComponentsClient others, Clock clock, ReplicaProperties replica) {
+    public TemplateService(MaintenanceTemplateRepository repository, AircraftGateway others, Clock clock, InstanceProperties replica) {
         this.repository = repository;
-        this.replication = replication;
         this.others = others;
         this.clock = clock;
         this.replicaId = replica.id();
@@ -48,10 +44,8 @@ public class TemplateService {
                 throw new IllegalStateException("Aircraft model '" + model + "' does not exist in the Aircraft component.");
             }
         }
-        // 3. Grava e replica.
-        TemplateState saved = TemplateState.of(repository.save(template));
-        replication.propagate(saved);
-        return saved;
+        // 3. Grava. TODO(A2): publicar maintenance.template.created via outbox (replicação para as outras instâncias).
+        return TemplateState.of(repository.save(template));
     }
 
     @Transactional(readOnly = true)

@@ -18,7 +18,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 /** US115 — templates de manutenção (replicados em todas as réplicas: a leitura é sempre local). */
 @Tag(name = "Maintenance templates", description = "US115 — replicated on every replica")
 @RestController
-@RequestMapping("/api/maintenance-templates")
+@RequestMapping("/api/v1/maintenance-templates")
 public class MaintenanceTemplateController {
 
     private final TemplateService templates;

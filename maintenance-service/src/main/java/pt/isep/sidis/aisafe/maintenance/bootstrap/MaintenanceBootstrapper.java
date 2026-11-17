@@ -53,7 +53,7 @@ public class MaintenanceBootstrapper implements CommandLineRunner {
 
     public MaintenanceBootstrapper(MaintenanceTemplateRepository templates, MaintenanceRecordRepository records,
                                    @Value("${aisafe.bootstrap.seed-set:}") String seedSet,
-                                   @Value("${aisafe.replica.id}") String replicaId) {
+                                   @Value("${aisafe.instance.id}") String replicaId) {
         this.templates = templates;
         this.records = records;
         this.seedSet = seedSet == null ? "" : seedSet.trim();

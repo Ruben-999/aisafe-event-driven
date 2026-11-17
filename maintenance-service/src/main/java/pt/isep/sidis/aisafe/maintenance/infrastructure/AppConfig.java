@@ -26,7 +26,7 @@ public class AppConfig {
         return new OpenAPI()
                 .info(new Info().title("AISafe — Maintenance component").version("v1")
                         .description("Maintenance templates (replicated) and records (sharded per replica; Sagas keep the aircraft status in Aircraft consistent; "
-                                + "GETs forwarded to peers, writes executed on the owner replica). Get a token from the Auth component (POST /api/auth/login) and use "
+                                + "GETs forwarded to peers, writes executed on the owner replica). Get a token from the Auth component (POST /api/v1/auth/login) and use "
                                 + "the Authorize button. Headers X-Served-By / X-Partial-Result show the "
                                 + "distributed behaviour."))
                 .addSecurityItem(new SecurityRequirement().addList(SCHEME))

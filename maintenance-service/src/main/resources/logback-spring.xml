@@ -4,7 +4,7 @@
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
     <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
 
-    <springProperty name="REPLICA" source="aisafe.replica.id" defaultValue="maintenance"/>
+    <springProperty name="REPLICA" source="aisafe.instance.id" defaultValue="maintenance"/>
 
     <appender name="AUDIT_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>logs/audit-${REPLICA}.log</file>

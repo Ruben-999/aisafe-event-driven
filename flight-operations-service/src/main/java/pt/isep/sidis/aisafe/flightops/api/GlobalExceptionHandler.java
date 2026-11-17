@@ -16,12 +16,10 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import pt.isep.sidis.aisafe.flightops.application.DependencyUnavailableException;
-import pt.isep.sidis.aisafe.flightops.application.OverlapCheckUnavailableException;
 import pt.isep.sidis.aisafe.flightops.application.UnknownReferenceException;
 import pt.isep.sidis.aisafe.flightops.domain.FlightConflictException;
 import pt.isep.sidis.aisafe.flightops.domain.NotFoundException;
 import pt.isep.sidis.aisafe.flightops.domain.RequirementsNotMetException;
-import pt.isep.sidis.aisafe.flightops.application.RemoteRejectionException;
 
 import java.util.stream.Collectors;
 
@@ -58,13 +56,6 @@ public class GlobalExceptionHandler {
     }
 
     /** Sobreposição por confirmar num shard em baixo: o voo não foi criado (consistência > disponibilidade). */
-    @ExceptionHandler(OverlapCheckUnavailableException.class)
-    public ProblemDetail overlapCheckUnavailable(OverlapCheckUnavailableException e) {
-        ProblemDetail problem = problem(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
-        problem.setProperty("unavailableReplicas", e.unavailableReplicas());
-        return problem;
-    }
-
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
     public ProblemDetail concurrentModification(ObjectOptimisticLockingFailureException e) {
         return problem(HttpStatus.CONFLICT, "The resource was modified concurrently. Reload it and retry.");
@@ -73,12 +64,6 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ProblemDetail integrity(DataIntegrityViolationException e) {
         return problem(HttpStatus.CONFLICT, "The resource already exists or violates a uniqueness rule.");
-    }
-
-    @ExceptionHandler(RemoteRejectionException.class)
-    public ProblemDetail remoteRejection(RemoteRejectionException e) {
-        HttpStatus status = HttpStatus.resolve(e.status());
-        return problem(status == null ? HttpStatus.BAD_GATEWAY : status, e.getMessage());
     }
 
     @ExceptionHandler(DependencyUnavailableException.class)

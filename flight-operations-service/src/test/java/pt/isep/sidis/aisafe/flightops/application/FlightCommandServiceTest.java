@@ -9,7 +9,6 @@ import pt.isep.sidis.aisafe.flightops.application.RemoteData.*;
 import pt.isep.sidis.aisafe.flightops.domain.FlightConflictException;
 import pt.isep.sidis.aisafe.flightops.domain.RequirementsNotMetException;
 import pt.isep.sidis.aisafe.flightops.domain.ScheduledFlightRepository;
-import pt.isep.sidis.aisafe.flightops.infrastructure.remote.OtherComponentsClient;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -36,7 +35,7 @@ class FlightCommandServiceTest {
     private ScheduledFlightRepository repository;
 
     @MockitoBean
-    private OtherComponentsClient others;
+    private FlightReferenceData others;
 
     @BeforeEach
     void setUp() {

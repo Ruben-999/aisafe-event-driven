@@ -10,7 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import pt.isep.sidis.aisafe.flightops.api.dto.FlightDtos.CreateFlightRequest;
 import pt.isep.sidis.aisafe.flightops.application.*;
-import pt.isep.sidis.aisafe.flightops.infrastructure.remote.OtherComponentsClient;
+import pt.isep.sidis.aisafe.flightops.application.FlightReferenceData;
 
 import java.util.List;
 
@@ -19,7 +19,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Scheduled flights", description = "US212, US213 and flight statistics for Aircraft, Routes and Maintenance")
 @RestController
-@RequestMapping("/api/scheduled-flights")
+@RequestMapping("/api/v1/scheduled-flights")
 public class ScheduledFlightController {
 
     private static final int MAX_PAGE_SIZE = 100;
@@ -27,10 +27,10 @@ public class ScheduledFlightController {
     private final FlightCommandService commands;
     private final FlightQueryService queries;
     private final FlightStatsService stats;
-    private final OtherComponentsClient others;
+    private final FlightReferenceData others;
 
     public ScheduledFlightController(FlightCommandService commands, FlightQueryService queries, FlightStatsService stats,
-                                     OtherComponentsClient others) {
+                                     FlightReferenceData others) {
         this.commands = commands;
         this.queries = queries;
         this.stats = stats;

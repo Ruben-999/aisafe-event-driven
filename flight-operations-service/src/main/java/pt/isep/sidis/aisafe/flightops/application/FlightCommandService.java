@@ -3,15 +3,13 @@ package pt.isep.sidis.aisafe.flightops.application;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.AircraftInfo;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.AircraftModelInfo;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.AirportInfo;
 import pt.isep.sidis.aisafe.flightops.application.RemoteData.RouteInfo;
 import pt.isep.sidis.aisafe.flightops.domain.*;
-import pt.isep.sidis.aisafe.flightops.infrastructure.peers.PeerClient;
-import pt.isep.sidis.aisafe.flightops.infrastructure.peers.PeerFanOut;
-import pt.isep.sidis.aisafe.flightops.infrastructure.peers.ReplicaProperties;
-import pt.isep.sidis.aisafe.flightops.infrastructure.remote.OtherComponentsClient;
+import pt.isep.sidis.aisafe.flightops.infrastructure.InstanceProperties;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -20,18 +18,17 @@ import java.time.LocalTime;
 
 /**
  * US212 — criar voo agendado. As regras do monólito ({@code CreateScheduledFlightService}) mantêm-se, mas cada dado
- * vem agora do componente dono, por REST:
+ * vem de uma cópia local dos dados do serviço dono (port {@link FlightReferenceData}):
  * <ol>
  *   <li>Aircraft: a aeronave existe (404) e está AVAILABLE (409); lugares; alcance do modelo;</li>
  *   <li>Routes: a rota existe (404) e está ACTIVE (409); requisitos, duração, origem e destino;</li>
  *   <li>alcance e lugares cumprem os requisitos da rota (422);</li>
  *   <li>Airports: origem e destino OPERATIONAL (409) e <b>modelo certificado</b> nos dois (422, novo);</li>
- *   <li><b>sobreposição</b> no intervalo [partida, chegada) em <b>todos os shards</b> (409); se um par não responder,
- *       não se cria (503) — ver docs/Decisoes.md D4;</li>
- *   <li>grava na réplica que recebeu o pedido, com snapshot da rota e do modelo.</li>
+ *   <li><b>sobreposição</b> no intervalo [partida, chegada) (409). No A2 a instância dona de um voo é escolhida pela
+ *       matrícula da aeronave, por isso todos os voos de uma aeronave estão na mesma instância e esta verificação é
+ *       local (no A1 exigia perguntar a todos os shards);</li>
+ *   <li>grava com snapshot da rota e do modelo.</li>
  * </ol>
- * Um componente todo em baixo → 503 (sem os seus dados não se pode garantir nenhuma regra). Nada é escrito noutros
- * componentes, por isso não há nada a compensar (ao contrário das Sagas do Maintenance).
  */
 @Service
 public class FlightCommandService {
@@ -41,25 +38,19 @@ public class FlightCommandService {
     public record CreateFlight(String aircraftRegistration, String routeId, LocalDate date, LocalTime time) {}
 
     private final ScheduledFlightRepository repository;
-    private final OtherComponentsClient others;
-    private final FlightQueryService queries;
-    private final PeerClient peerClient;
-    private final PeerFanOut fanOut;
+    private final FlightReferenceData others;
     private final Clock clock;
     private final String replicaId;
 
-    public FlightCommandService(ScheduledFlightRepository repository, OtherComponentsClient others,
-                                FlightQueryService queries, PeerClient peerClient, PeerFanOut fanOut, Clock clock,
-                                ReplicaProperties replica) {
+    public FlightCommandService(ScheduledFlightRepository repository, FlightReferenceData others, Clock clock,
+                                InstanceProperties replica) {
         this.repository = repository;
         this.others = others;
-        this.queries = queries;
-        this.peerClient = peerClient;
-        this.fanOut = fanOut;
         this.clock = clock;
         this.replicaId = replica.id();
     }
 
+    @Transactional
     public FlightView create(CreateFlight cmd) {
         String registration = FlightQueryService.normalize(cmd.aircraftRegistration());
         String routeId = validRouteId(cmd.routeId());
@@ -120,27 +111,12 @@ public class FlightCommandService {
         }
     }
 
-    /**
-     * A aeronave pode ter voos em qualquer shard: verifica-se o local e todos os pares. Ao contrário das leituras,
-     * aqui uma resposta parcial não chega — sem a certeza de que está livre, o voo não é criado.
-     */
+    /** Sobreposição com os voos da mesma aeronave (todos nesta instância, pela chave de partição). */
     private void checkOverlap(String registration, LocalDateTime departure, LocalDateTime arrival) {
         for (ScheduledFlight f : repository.findByAircraftRegistrationOrderByScheduleDateAscScheduleTimeAsc(registration)) {
             if (f.overlaps(departure, arrival)) {
                 throw overlap(registration, f.getId(), f.departure(), f.arrival(), replicaId);
             }
-        }
-        var remote = fanOut.askAll("overlap check " + registration, p -> peerClient.flightsOfAircraft(p, registration));
-        for (var flights : remote.responses().values()) {
-            for (FlightView f : flights) {
-                if (f.overlaps(departure, arrival)) {
-                    throw overlap(registration, f.id(), f.departure(), f.arrival(), f.homeReplica());
-                }
-            }
-        }
-        if (!remote.unavailable().isEmpty()) {
-            log.warn("Flight for {} refused: overlap check incomplete (unavailable: {})", registration, remote.unavailable());
-            throw new OverlapCheckUnavailableException(registration, remote.unavailable());
         }
     }
 

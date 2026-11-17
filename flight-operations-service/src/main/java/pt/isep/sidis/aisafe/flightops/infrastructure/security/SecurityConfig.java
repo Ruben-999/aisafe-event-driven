@@ -1,7 +1,6 @@
 package pt.isep.sidis.aisafe.flightops.infrastructure.security;
 
 import jakarta.servlet.DispatcherType;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,10 +13,8 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import pt.isep.sidis.aisafe.flightops.infrastructure.InstanceProperties;
 import pt.isep.sidis.aisafe.flightops.infrastructure.audit.AuditPrincipalCapture;
-import pt.isep.sidis.aisafe.flightops.infrastructure.peers.ReplicaProperties;
-import pt.isep.sidis.aisafe.flightops.infrastructure.remote.RemoteComponentsProperties;
-import pt.isep.sidis.aisafe.flightops.infrastructure.tls.TlsClientProperties;
 
 /**
  * RBAC (papéis do PSOFT) aplicado por URL, num único sítio. O papel SERVICE é dado às réplicas pares e aos
@@ -25,19 +22,15 @@ import pt.isep.sidis.aisafe.flightops.infrastructure.tls.TlsClientProperties;
  */
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties({JwtProperties.class, ReplicaProperties.class, RemoteComponentsProperties.class,
-        TlsClientProperties.class})
+@EnableConfigurationProperties({JwtProperties.class, InstanceProperties.class})
 public class SecurityConfig {
 
     private static final String BO = "BACKOFFICE_OPERATOR";
     private static final String ATCC = "ATCC";
     private static final String ADMIN = "ADMIN";
-    private static final String SERVICE = ServiceAuthenticationFilter.SERVICE_ROLE;
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http, JwtTokenValidator validator,
-                                           ReplicaProperties replica,
-                                           @Value("${aisafe.security.require-client-cert:false}") boolean requireClientCert)
+    public SecurityFilterChain filterChain(HttpSecurity http, JwtTokenValidator validator)
             throws Exception {
         return http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -48,18 +41,14 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.FORWARD).permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                        .requestMatchers("/internal/**").hasRole(SERVICE)
                         // Voos (US212, US213) — como no monólito, só o ATCC
-                        .requestMatchers(HttpMethod.POST, "/api/scheduled-flights").hasRole(ATCC)
+                        .requestMatchers(HttpMethod.POST, "/api/v1/scheduled-flights").hasRole(ATCC)
                         // Contratos de estatísticas: Aircraft (US204/206), Maintenance (US222), Routes (US214)
-                        .requestMatchers(HttpMethod.GET, "/api/scheduled-flights/stats/**").hasAnyRole(ATCC, BO, SERVICE)
-                        .requestMatchers(HttpMethod.GET, "/api/scheduled-flights", "/api/scheduled-flights/*").hasRole(ATCC)
-                        .requestMatchers(HttpMethod.GET, "/api/replica").hasAnyRole(ADMIN, BO, ATCC, SERVICE)
+                        .requestMatchers(HttpMethod.GET, "/api/v1/scheduled-flights/stats/**").hasAnyRole(ATCC, BO)
+                        .requestMatchers(HttpMethod.GET, "/api/v1/scheduled-flights", "/api/v1/scheduled-flights/*").hasRole(ATCC)
                         .anyRequest().denyAll())
                 .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
-                .addFilterBefore(new ServiceAuthenticationFilter(replica.serviceKey(), requireClientCert),
-                        UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(new JwtAuthenticationFilter(validator), ServiceAuthenticationFilter.class)
+                .addFilterBefore(new JwtAuthenticationFilter(validator), UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(new AuditPrincipalCapture(), JwtAuthenticationFilter.class)
                 .build();
     }

@@ -27,7 +27,7 @@ public class AppConfig {
                 .info(new Info().title("AISafe — Flight Operations component").version("v1")
                         .description("Scheduled flights (sharded per replica; created after checking Aircraft, Routes and Airports and "
                                 + "overlaps on every shard; GETs forwarded to peers) and flight statistics for the other components. "
-                                + "Get a token from the Auth component (POST /api/auth/login) and use the Authorize button. "
+                                + "Get a token from the Auth component (POST /api/v1/auth/login) and use the Authorize button. "
                                 + "Headers X-Served-By / X-Partial-Result show the distributed behaviour."))
                 .addSecurityItem(new SecurityRequirement().addList(SCHEME))
                 .components(new Components().addSecuritySchemes(SCHEME,

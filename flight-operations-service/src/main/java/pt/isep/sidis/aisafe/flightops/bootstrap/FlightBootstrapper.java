@@ -50,7 +50,7 @@ public class FlightBootstrapper implements CommandLineRunner {
     private final String replicaId;
 
     public FlightBootstrapper(ScheduledFlightRepository flights, @Value("${aisafe.bootstrap.seed-set:}") String seedSet,
-                              @Value("${aisafe.replica.id}") String replicaId) {
+                              @Value("${aisafe.instance.id}") String replicaId) {
         this.flights = flights;
         this.seedSet = seedSet == null ? "" : seedSet.trim();
         this.replicaId = replicaId;

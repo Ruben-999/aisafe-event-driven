@@ -45,7 +45,7 @@ public class RouteBootstrapper implements CommandLineRunner {
 
     public RouteBootstrapper(FlightRouteRepository routes,
                              @Value("${aisafe.bootstrap.seed-set:}") String seedSet,
-                             @Value("${aisafe.replica.id}") String replicaId) {
+                             @Value("${aisafe.instance.id}") String replicaId) {
         this.routes = routes;
         this.seedSet = seedSet == null ? "" : seedSet.trim();
         this.replicaId = replicaId;

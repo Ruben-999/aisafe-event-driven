@@ -20,7 +20,6 @@ import pt.isep.sidis.aisafe.routes.application.UnknownAirportException;
 import pt.isep.sidis.aisafe.routes.domain.RouteAlreadyExistsException;
 import pt.isep.sidis.aisafe.routes.domain.RouteNotFoundException;
 import pt.isep.sidis.aisafe.routes.domain.RouteStateConflictException;
-import pt.isep.sidis.aisafe.routes.application.RemoteRejectionException;
 
 import java.util.stream.Collectors;
 
@@ -58,12 +57,6 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ProblemDetail integrity(DataIntegrityViolationException e) {
         return problem(HttpStatus.CONFLICT, "The resource already exists or violates a uniqueness rule.");
-    }
-
-    @ExceptionHandler(RemoteRejectionException.class)
-    public ProblemDetail remoteRejection(RemoteRejectionException e) {
-        HttpStatus status = HttpStatus.resolve(e.status());
-        return problem(status == null ? HttpStatus.BAD_GATEWAY : status, e.getMessage());
     }
 
     @ExceptionHandler(DependencyUnavailableException.class)

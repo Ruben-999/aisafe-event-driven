@@ -32,7 +32,7 @@ public class AuditFilter extends OncePerRequestFilter {
 
     private final String replicaId;
 
-    public AuditFilter(@Value("${aisafe.replica.id}") String replicaId) {
+    public AuditFilter(@Value("${aisafe.instance.id}") String replicaId) {
         this.replicaId = replicaId;
     }
 

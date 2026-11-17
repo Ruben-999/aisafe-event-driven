@@ -25,7 +25,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Flight routes", description = "US110–US114, US209, US214–US216 e contratos para Aircraft (US203) e Airports (US210)")
 @RestController
-@RequestMapping("/api/routes")
+@RequestMapping("/api/v1/routes")
 public class RouteController {
 
     private final RouteCommandService commands;

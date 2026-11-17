@@ -4,6 +4,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import pt.isep.sidis.aisafe.routes.application.Aggregated;
+import pt.isep.sidis.aisafe.routes.application.AirportDirectory;
+import pt.isep.sidis.aisafe.routes.application.FlightUsageDirectory;
 import pt.isep.sidis.aisafe.routes.application.DependencyUnavailableException;
 import pt.isep.sidis.aisafe.routes.application.RouteFlightCount;
 import pt.isep.sidis.aisafe.routes.application.RouteQueryService;
@@ -11,7 +13,6 @@ import pt.isep.sidis.aisafe.routes.application.RouteView;
 import pt.isep.sidis.aisafe.routes.application.UnknownAirportException;
 import pt.isep.sidis.aisafe.routes.domain.IataCode;
 import pt.isep.sidis.aisafe.routes.domain.RouteSearchCriteria;
-import pt.isep.sidis.aisafe.routes.infrastructure.remote.OtherComponentsClient;
 
 import java.util.*;
 import java.util.function.Function;
@@ -32,14 +33,16 @@ public class RouteNetworkService {
     private static final Logger log = LoggerFactory.getLogger(RouteNetworkService.class);
 
     private final RouteQueryService queries;
-    private final OtherComponentsClient others;
+    private final AirportDirectory airports;
+    private final FlightUsageDirectory usage;
     private final Map<String, RouteSortStrategy> sortStrategies;
     private final RouteSearchStrategy searchStrategy;
 
-    public RouteNetworkService(RouteQueryService queries, OtherComponentsClient others,
+    public RouteNetworkService(RouteQueryService queries, AirportDirectory airports, FlightUsageDirectory usage,
                                List<RouteSortStrategy> sortStrategies, RouteSearchStrategy searchStrategy) {
         this.queries = queries;
-        this.others = others;
+        this.airports = airports;
+        this.usage = usage;
         this.sortStrategies = sortStrategies.stream().collect(Collectors.toMap(RouteSortStrategy::key, Function.identity()));
         this.searchStrategy = searchStrategy;
     }
@@ -55,7 +58,7 @@ public class RouteNetworkService {
     public Aggregated<List<RouteView>> byAirport(String iata) {
         IataCode code = new IataCode(iata);
         try {
-            if (others.findAirport(code.value()).isEmpty()) {
+            if (airports.findAirport(code.value()).isEmpty()) {
                 throw new UnknownAirportException(code.value());
             }
         } catch (DependencyUnavailableException e) {
@@ -73,7 +76,7 @@ public class RouteNetworkService {
         }
         Aggregated<List<RouteView>> network = queries.search(RouteSearchCriteria.activeNetwork());
         Map<String, Long> flights = strategy.needsUsage()
-                ? others.flightsByRoute().stream().collect(Collectors.toMap(RouteFlightCount::routeId, RouteFlightCount::flights, Long::sum))
+                ? usage.flightsByRoute().stream().collect(Collectors.toMap(RouteFlightCount::routeId, RouteFlightCount::flights, Long::sum))
                 : null; // Flight Ops em baixo → DependencyUnavailableException → 503 (sem contagens não há ranking)
         List<RouteUsage> usages = network.value().stream()
                 .map(r -> new RouteUsage(r, flights == null ? null : flights.getOrDefault(r.id(), 0L)))
@@ -98,7 +101,7 @@ public class RouteNetworkService {
         }
         for (IataCode code : List.of(from, to)) {
             try {
-                if (others.findAirport(code.value()).isEmpty()) {
+                if (airports.findAirport(code.value()).isEmpty()) {
                     throw new UnknownAirportException(code.value());
                 }
             } catch (DependencyUnavailableException e) {

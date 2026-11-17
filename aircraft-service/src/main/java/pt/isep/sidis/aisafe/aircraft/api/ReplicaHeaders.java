@@ -14,6 +14,9 @@ import pt.isep.sidis.aisafe.aircraft.application.Aggregated;
 final class ReplicaHeaders {
 
     static final String SERVED_BY = "X-Served-By";
+    static final String PROJECTION_VERSION = "X-Projection-Version";
+    static final String COMMAND_ID = "X-Command-Id";
+    static final String COMMAND_OWNER = "X-Command-Owner";
     static final String PARTIAL = "X-Partial-Result";
     static final String UNAVAILABLE = "X-Unavailable-Replicas";
 

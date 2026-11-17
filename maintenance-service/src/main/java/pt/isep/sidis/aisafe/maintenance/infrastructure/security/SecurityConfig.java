@@ -44,6 +44,7 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         // Registos (US115a, US119, US217) — o monólito pedia o papel inexistente MAINTENANCE_MANAGER no GET por id
+                        .requestMatchers(HttpMethod.GET, "/api/v1/commands/*").authenticated()                     // estado de um comando (202)
                         .requestMatchers(HttpMethod.POST, "/api/v1/maintenance-records").hasAnyRole(TECH, SUPERVISOR)          // US115a
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/maintenance-records/*/complete").hasRole(TECH)            // US119
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/maintenance-records/*/component").hasAnyRole(TECH, SUPERVISOR) // US217

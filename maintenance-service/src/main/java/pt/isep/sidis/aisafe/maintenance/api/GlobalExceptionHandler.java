@@ -15,13 +15,13 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import pt.isep.sidis.aisafe.maintenance.application.DependencyUnavailableException;
-import pt.isep.sidis.aisafe.maintenance.application.SagaCompensatedException;
 import pt.isep.sidis.aisafe.maintenance.application.UnknownAircraftException;
 import pt.isep.sidis.aisafe.maintenance.domain.NotFoundException;
 import pt.isep.sidis.aisafe.maintenance.domain.RecordStateException;
 import pt.isep.sidis.aisafe.maintenance.domain.TemplateAlreadyExistsException;
-import pt.isep.sidis.aisafe.maintenance.application.RemoteRejectionException;
+
+import pt.isep.sidis.aisafe.messaging.commands.CommandRejectedException;
+import pt.isep.sidis.aisafe.messaging.commands.MessagingUnavailableException;
 
 import java.util.stream.Collectors;
 
@@ -41,6 +41,18 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    /** A dona recusou o comando: o mesmo código que a escrita síncrona daria. */
+    @ExceptionHandler(CommandRejectedException.class)
+    public ProblemDetail commandRejected(CommandRejectedException e) {
+        HttpStatus status = HttpStatus.resolve(e.httpStatus());
+        return problem(status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status, e.getMessage());
+    }
+
+    @ExceptionHandler(MessagingUnavailableException.class)
+    public ProblemDetail messagingUnavailable(MessagingUnavailableException e) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "The message broker is unavailable. Please retry later.");
+    }
+
     @ExceptionHandler(UnknownAircraftException.class)
     public ProblemDetail unknownAircraft(UnknownAircraftException e) {
         return problem(HttpStatus.NOT_FOUND, e.getMessage());
@@ -52,15 +64,6 @@ public class GlobalExceptionHandler {
     }
 
     /** Saga falhada e compensada: código do passo que falhou + o que foi compensado (para o cliente perceber). */
-    @ExceptionHandler(SagaCompensatedException.class)
-    public ProblemDetail sagaCompensated(SagaCompensatedException e) {
-        HttpStatus status = HttpStatus.resolve(e.status());
-        ProblemDetail problem = problem(status == null ? HttpStatus.SERVICE_UNAVAILABLE : status, e.getMessage());
-        problem.setProperty("recordId", e.recordId());
-        problem.setProperty("compensation", e.compensation());
-        return problem;
-    }
-
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
     public ProblemDetail concurrentModification(ObjectOptimisticLockingFailureException e) {
         return problem(HttpStatus.CONFLICT, "The resource was modified concurrently. Reload it and retry.");
@@ -69,17 +72,6 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ProblemDetail integrity(DataIntegrityViolationException e) {
         return problem(HttpStatus.CONFLICT, "The resource already exists or violates a uniqueness rule.");
-    }
-
-    @ExceptionHandler(RemoteRejectionException.class)
-    public ProblemDetail remoteRejection(RemoteRejectionException e) {
-        HttpStatus status = HttpStatus.resolve(e.status());
-        return problem(status == null ? HttpStatus.BAD_GATEWAY : status, e.getMessage());
-    }
-
-    @ExceptionHandler(DependencyUnavailableException.class)
-    public ProblemDetail dependencyUnavailable(DependencyUnavailableException e) {
-        return problem(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
     }
 
     // BD desta réplica indisponível: 503 diz ao cliente que deve tentar outra réplica.

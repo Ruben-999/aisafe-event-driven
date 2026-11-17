@@ -2,31 +2,37 @@ package pt.isep.sidis.aisafe.maintenance.bootstrap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import pt.isep.sidis.aisafe.maintenance.application.RecordCommandService;
+import pt.isep.sidis.aisafe.maintenance.application.TemplateState;
+import pt.isep.sidis.aisafe.maintenance.command.MaintenanceEvents;
+import pt.isep.sidis.aisafe.maintenance.command.eventstore.EventStore;
 import pt.isep.sidis.aisafe.maintenance.domain.*;
+import pt.isep.sidis.aisafe.maintenance.infrastructure.InstanceProperties;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnCommandSide;
+import pt.isep.sidis.aisafe.messaging.MessagingProperties;
+import pt.isep.sidis.aisafe.messaging.commands.Partitioner;
+import pt.isep.sidis.aisafe.messaging.events.EventPublisher;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 /**
- * Dados iniciais, coerentes com o bootstrap do Aircraft (modelos 737-800, A320, A330-900, E195-E2; r1: CS-TVA,
- * CS-TVB, CS-TNA (em manutenção); r2: CS-TOA, CS-TNB, PR-AXA):
+ * Dados iniciais, no lado de escrita:
  * <ul>
- *   <li><b>Templates</b> — iguais em todas as réplicas (replicados), com {@code updatedAt = EPOCH} e origem
- *       "bootstrap": qualquer alteração real ganha-lhes na regra last-writer-wins.</li>
- *   <li><b>Registos</b> — diferentes por réplica ({@code aisafe.bootstrap.seed-set}), para se ver o sharding.
- *       A réplica 1 tem a manutenção em curso da CS-TNA, que o Aircraft arranca UNDER_MAINTENANCE.</li>
+ *   <li><b>Templates</b> — gravados em todas as instâncias de escrita (todas precisam deles); só a dona de cada um
+ *       publica {@code maintenance.template.created}, para chegar às projeções.</li>
+ *   <li><b>Registos históricos</b> — semeados só pela dona da matrícula, como eventos (pedido → início → conclusão)
+ *       no event store, publicados normalmente. Não passam pela Saga: são histórico.</li>
  * </ul>
- * Ids determinísticos: arrancar outra vez não duplica nada.
  */
 @Component
+@ConditionalOnCommandSide
 public class MaintenanceBootstrapper implements CommandLineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(MaintenanceBootstrapper.class);
@@ -37,27 +43,31 @@ public class MaintenanceBootstrapper implements CommandLineRunner {
     private record RecordSeed(String key, String registration, String model, String template, String description,
                               int daysAgo, int expectedMinutes, ComponentCategory component, Double cost, Integer actualMinutes) {}
 
-    private static final Map<String, List<RecordSeed>> RECORDS = Map.of(
-            "1", List.of(
-                    new RecordSeed("r1-tva-a", "CS-TVA", "737-800", A_CHECK, "A-Check 2026 #1", 45, 480, ComponentCategory.AIRFRAME, 3200.0, 510),
-                    new RecordSeed("r1-tvb-a", "CS-TVB", "737-800", A_CHECK, "A-Check 2026 #1", 10, 480, ComponentCategory.AVIONICS, 2800.0, 450),
-                    new RecordSeed("r1-tna-c", "CS-TNA", "A320", C_CHECK, "C-Check (heavy maintenance)", 3, 14400, ComponentCategory.ENGINE, null, null)),
-            "2", List.of(
-                    new RecordSeed("r2-toa-c", "CS-TOA", "A330-900", C_CHECK, "C-Check 2024", 800, 14400, ComponentCategory.ENGINE, 185000.0, 15600),
-                    new RecordSeed("r2-tnb-a", "CS-TNB", "A320", A_CHECK, "A-Check 2026 #2", 20, 420, ComponentCategory.INTERIOR, 2500.0, 400)));
+    private static final List<RecordSeed> RECORDS = List.of(
+            new RecordSeed("r1-tva-a", "CS-TVA", "737-800", A_CHECK, "A-Check 2026 #1", 45, 480, ComponentCategory.AIRFRAME, 3200.0, 510),
+            new RecordSeed("r1-tvb-a", "CS-TVB", "737-800", A_CHECK, "A-Check 2026 #1", 10, 480, ComponentCategory.AVIONICS, 2800.0, 450),
+            new RecordSeed("r1-tna-c", "CS-TNA", "A320", C_CHECK, "C-Check (heavy maintenance)", 3, 14400, ComponentCategory.ENGINE, null, null),
+            new RecordSeed("r2-toa-c", "CS-TOA", "A330-900", C_CHECK, "C-Check 2024", 800, 14400, ComponentCategory.ENGINE, 185000.0, 15600),
+            new RecordSeed("r2-tnb-a", "CS-TNB", "A320", A_CHECK, "A-Check 2026 #2", 20, 420, ComponentCategory.INTERIOR, 2500.0, 400));
 
     private final MaintenanceTemplateRepository templates;
-    private final MaintenanceRecordRepository records;
-    private final String seedSet;
-    private final String replicaId;
+    private final EventStore store;
+    private final RecordCommandService records;
+    private final EventPublisher events;
+    private final Partitioner partitioner;
+    private final int myIndex;
+    private final String instanceId;
 
-    public MaintenanceBootstrapper(MaintenanceTemplateRepository templates, MaintenanceRecordRepository records,
-                                   @Value("${aisafe.bootstrap.seed-set:}") String seedSet,
-                                   @Value("${aisafe.instance.id}") String replicaId) {
+    public MaintenanceBootstrapper(MaintenanceTemplateRepository templates, EventStore store,
+                                   RecordCommandService records, EventPublisher events, Partitioner partitioner,
+                                   MessagingProperties messaging, InstanceProperties instance) {
         this.templates = templates;
+        this.store = store;
         this.records = records;
-        this.seedSet = seedSet == null ? "" : seedSet.trim();
-        this.replicaId = replicaId;
+        this.events = events;
+        this.partitioner = partitioner;
+        this.myIndex = messaging.instanceIndex();
+        this.instanceId = instance.id();
     }
 
     @Override
@@ -74,26 +84,33 @@ public class MaintenanceBootstrapper implements CommandLineRunner {
                 List.of("A330-900"));
 
         LocalDate today = LocalDate.now();
-        for (RecordSeed s : RECORDS.getOrDefault(seedSet, List.of())) {
+        for (RecordSeed s : RECORDS) {
+            if (partitioner.ownerOf(s.registration()) != myIndex) continue;
             String id = UUID.nameUUIDFromBytes(("seed:" + s.key()).getBytes(StandardCharsets.UTF_8)).toString();
-            if (records.existsById(id)) continue;
+            if (store.exists(id)) continue;
             LocalDate start = today.minusDays(s.daysAgo());
-            MaintenanceRecord record = MaintenanceRecord.seed(id, s.registration(), s.model(),
-                    MaintenanceTemplate.idFor(s.template()), new RecordDetails(s.description(), start, s.expectedMinutes()),
-                    s.component(), Instant.EPOCH, replicaId);
+            MaintenanceTemplate template = templates.findById(MaintenanceTemplate.idFor(s.template())).orElseThrow();
+            MaintenanceRecord record = MaintenanceRecord.request(id, s.registration(), s.model(), template,
+                    new RecordDetails(s.description(), start, s.expectedMinutes()), s.component(), Instant.EPOCH, instanceId);
+            record.start(Instant.EPOCH);
             if (s.cost() != null) {
-                record.complete(new CompletionNotes(start.plusDays(1), "Completed without findings.", s.cost(), s.actualMinutes(), null));
+                record.complete(new CompletionNotes(start.plusDays(1), "Completed without findings.", s.cost(),
+                        s.actualMinutes(), null), Instant.EPOCH);
             }
             records.save(record);
-            log.info("Bootstrap maintenance record {} ({}) stored on {}", s.registration(), record.getStatus(), replicaId);
+            log.info("Bootstrap maintenance record {} ({}) stored on its owner {}", s.registration(), record.getStatus(), instanceId);
         }
     }
 
     private void seedTemplate(String name, TemplateType type, Integer hours, Integer days, List<String> checklist,
                               List<String> models) {
         if (templates.existsById(MaintenanceTemplate.idFor(name))) return;
-        templates.save(MaintenanceTemplate.fromReplica(name, type, new MaintenanceInterval(hours, days), checklist,
-                models, Instant.EPOCH, ORIGIN));
-        log.info("Bootstrap maintenance template '{}' created", name);
+        MaintenanceTemplate t = templates.save(MaintenanceTemplate.fromReplica(name, type,
+                new MaintenanceInterval(hours, days), checklist, models, Instant.EPOCH, ORIGIN));
+        if (partitioner.ownerOf(name.trim()) == myIndex) {
+            TemplateState state = TemplateState.of(t);
+            events.publish(MaintenanceEvents.TEMPLATE_CREATED, state.id(), 0, state);
+        }
+        log.info("Bootstrap maintenance template '{}' stored", name);
     }
 }

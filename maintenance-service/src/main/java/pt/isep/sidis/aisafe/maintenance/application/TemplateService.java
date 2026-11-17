@@ -2,61 +2,78 @@ package pt.isep.sidis.aisafe.maintenance.application;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import pt.isep.sidis.aisafe.maintenance.domain.*;
+import pt.isep.sidis.aisafe.maintenance.command.MaintenanceEvents;
+import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceInterval;
+import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceTemplate;
+import pt.isep.sidis.aisafe.maintenance.domain.MaintenanceTemplateRepository;
+import pt.isep.sidis.aisafe.maintenance.domain.TemplateAlreadyExistsException;
+import pt.isep.sidis.aisafe.maintenance.domain.TemplateType;
 import pt.isep.sidis.aisafe.maintenance.infrastructure.InstanceProperties;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnCommandSide;
+import pt.isep.sidis.aisafe.messaging.events.EventPublisher;
 
 import java.time.Clock;
 import java.util.List;
 
 /**
- * US115 — templates de manutenção. Os modelos de aeronave indicados são validados no componente Aircraft (o monólito
- * consultava a tabela de modelos diretamente). Depois de gravado, o template é propagado às réplicas pares.
+ * Templates de manutenção (US115), lado de escrita. Executado na instância dona do nome do template; publica
+ * {@code maintenance.template.created} e as outras instâncias de escrita aplicam-no ({@link #applyReplica}), porque
+ * todas precisam dos templates para abrir registos.
  */
 @Service
+@ConditionalOnCommandSide
 public class TemplateService {
 
     private final MaintenanceTemplateRepository repository;
-    private final AircraftGateway others;
+    private final AircraftGateway aircraft;
+    private final EventPublisher events;
     private final Clock clock;
-    private final String replicaId;
+    private final String instanceId;
 
-    public TemplateService(MaintenanceTemplateRepository repository, AircraftGateway others, Clock clock, InstanceProperties replica) {
+    public TemplateService(MaintenanceTemplateRepository repository, AircraftGateway aircraft, EventPublisher events,
+                           Clock clock, InstanceProperties instance) {
         this.repository = repository;
-        this.others = others;
+        this.aircraft = aircraft;
+        this.events = events;
         this.clock = clock;
-        this.replicaId = replica.id();
+        this.instanceId = instance.id();
     }
 
     public record CreateTemplate(String name, String type, Integer flightHours, Integer calendarDays,
                                  List<String> checklist, List<String> applicableModels) {}
 
+    @Transactional
     public TemplateState create(CreateTemplate cmd) {
-        // 1. Validação local (400) antes de ir à rede.
         MaintenanceTemplate template = MaintenanceTemplate.create(cmd.name(), TemplateType.parse(cmd.type()),
                 new MaintenanceInterval(cmd.flightHours(), cmd.calendarDays()), cmd.checklist(), cmd.applicableModels(),
-                clock.instant(), replicaId);
+                clock.instant(), instanceId);
         if (repository.existsById(template.getId())) {
             throw new TemplateAlreadyExistsException(template.getName());
         }
-        // 2. Cada modelo tem de existir no Aircraft (422); Aircraft todo em baixo → 503.
         for (String model : template.getApplicableModels()) {
-            if (others.findAircraftModel(model).isEmpty()) {
-                throw new IllegalStateException("Aircraft model '" + model + "' does not exist in the Aircraft component.");
+            if (aircraft.findAircraftModel(model).isEmpty()) {
+                throw new IllegalStateException("Aircraft model '" + model + "' does not exist.");
             }
         }
-        // 3. Grava. TODO(A2): publicar maintenance.template.created via outbox (replicação para as outras instâncias).
-        return TemplateState.of(repository.save(template));
+        TemplateState saved = TemplateState.of(repository.save(template));
+        events.publish(MaintenanceEvents.TEMPLATE_CREATED, saved.id(), 0, saved);
+        return saved;
     }
 
-    @Transactional(readOnly = true)
-    public List<TemplateState> list() {
-        return repository.findAllByOrderByNameAsc().stream().map(TemplateState::of).toList();
-    }
-
-    /** Os templates estão em todas as réplicas: a leitura é sempre local. */
-    @Transactional(readOnly = true)
-    public TemplateState get(String id) {
-        return repository.findById(id).map(TemplateState::of)
-                .orElseThrow(() -> new NotFoundException("Maintenance template '" + id + "'", List.of()));
+    /** Aplica um template publicado pela dona (idempotente: só se for mais recente). */
+    @Transactional
+    public boolean applyReplica(TemplateState state) {
+        MaintenanceTemplate incoming = state.toDomain();
+        return repository.findById(state.id())
+                .map(local -> {
+                    if (!local.isOlderThan(state.updatedAt(), state.originReplica())) return false;
+                    local.overwriteWith(incoming);
+                    repository.save(local);
+                    return true;
+                })
+                .orElseGet(() -> {
+                    repository.save(incoming);
+                    return true;
+                });
     }
 }

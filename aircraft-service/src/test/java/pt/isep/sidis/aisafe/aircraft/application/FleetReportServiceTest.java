@@ -2,7 +2,6 @@ package pt.isep.sidis.aisafe.aircraft.application;
 
 import org.junit.jupiter.api.Test;
 import pt.isep.sidis.aisafe.aircraft.domain.AircraftSearchCriteria;
-import pt.isep.sidis.aisafe.aircraft.infrastructure.remote.OtherComponentsClient;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -17,7 +16,7 @@ import static org.mockito.Mockito.when;
 class FleetReportServiceTest {
 
     private final AircraftQueryService queries = mock(AircraftQueryService.class);
-    private final OtherComponentsClient others = mock(OtherComponentsClient.class);
+    private final FleetDirectory others = mock(FleetDirectory.class);
     private final FleetReportService reports = new FleetReportService(queries, others);
 
     private static AircraftView a(String reg, String model, int seats, double range) {

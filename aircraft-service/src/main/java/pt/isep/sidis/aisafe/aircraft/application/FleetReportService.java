@@ -2,7 +2,6 @@ package pt.isep.sidis.aisafe.aircraft.application;
 
 import org.springframework.stereotype.Service;
 import pt.isep.sidis.aisafe.aircraft.domain.AircraftSearchCriteria;
-import pt.isep.sidis.aisafe.aircraft.infrastructure.remote.OtherComponentsClient;
 
 import java.util.Comparator;
 import java.util.HashMap;
@@ -22,9 +21,9 @@ public class FleetReportService {
     public static final int TOP_N = 5;
 
     private final AircraftQueryService aircraft;
-    private final OtherComponentsClient others;
+    private final FleetDirectory others;
 
-    public FleetReportService(AircraftQueryService aircraft, OtherComponentsClient others) {
+    public FleetReportService(AircraftQueryService aircraft, FleetDirectory others) {
         this.aircraft = aircraft;
         this.others = others;
     }

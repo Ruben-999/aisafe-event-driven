@@ -64,7 +64,7 @@ public class AircraftBootstrapper implements CommandLineRunner {
 
     public AircraftBootstrapper(AircraftModelRepository models, AircraftRepository aircraft,
                                 @Value("${aisafe.bootstrap.seed-set:}") String seedSet,
-                                @Value("${aisafe.replica.id}") String replicaId) {
+                                @Value("${aisafe.instance.id}") String replicaId) {
         this.models = models;
         this.aircraft = aircraft;
         this.seedSet = seedSet == null ? "" : seedSet.trim();

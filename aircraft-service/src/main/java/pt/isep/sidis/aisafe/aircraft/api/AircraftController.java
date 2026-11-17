@@ -38,7 +38,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Aircraft", description = "US102–US105, US203, US205, US206")
 @RestController
-@RequestMapping("/api/aircrafts")
+@RequestMapping("/api/v1/aircrafts")
 public class AircraftController {
 
     static final int MAX_PAGE_SIZE = 100;

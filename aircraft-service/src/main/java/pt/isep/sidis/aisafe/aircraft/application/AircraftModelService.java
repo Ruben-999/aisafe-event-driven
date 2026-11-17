@@ -9,39 +9,27 @@ import pt.isep.sidis.aisafe.aircraft.domain.AircraftModelRepository;
 import pt.isep.sidis.aisafe.aircraft.domain.Manufacturer;
 import pt.isep.sidis.aisafe.aircraft.domain.ModelImage;
 import pt.isep.sidis.aisafe.aircraft.domain.ModelSpecifications;
-import pt.isep.sidis.aisafe.aircraft.infrastructure.peers.PeerClient;
-import pt.isep.sidis.aisafe.aircraft.infrastructure.peers.PeerFanOut;
-import pt.isep.sidis.aisafe.aircraft.infrastructure.peers.ReplicaProperties;
+import pt.isep.sidis.aisafe.aircraft.infrastructure.InstanceProperties;
 
 import java.time.Clock;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 
 /**
  * Casos de uso dos modelos de aeronave (US101, US201, US202).
  *
- * Os modelos estão replicados em todas as réplicas, por isso normalmente a leitura é local. Os pares só são
- * consultados quando o modelo ainda não chegou a esta réplica (propagação em curso ou falhada); nesse caso o
- * estado obtido é guardado localmente (<i>read repair</i>), sem esperar pela anti-entropia.
+ * Fase 0 do A2: só os modelos desta instância. Na versão CQRS os modelos são escritos pela instância dona (hash
+ * do nome) e replicados para todas as instâncias de escrita pelos eventos {@code aircraft.model.*}, porque qualquer
+ * dona de uma aeronave precisa do modelo localmente.
  */
 @Service
 public class AircraftModelService {
 
     private final AircraftModelRepository repository;
-    private final ModelReplicationService replication;
-    private final PeerClient peerClient;
-    private final PeerFanOut fanOut;
     private final Clock clock;
     private final String replicaId;
 
-    public AircraftModelService(AircraftModelRepository repository, ModelReplicationService replication,
-                                PeerClient peerClient, PeerFanOut fanOut, Clock clock, ReplicaProperties replica) {
+    public AircraftModelService(AircraftModelRepository repository, Clock clock, InstanceProperties replica) {
         this.repository = repository;
-        this.replication = replication;
-        this.peerClient = peerClient;
-        this.fanOut = fanOut;
         this.clock = clock;
         this.replicaId = replica.id();
     }
@@ -49,10 +37,8 @@ public class AircraftModelService {
     public record RegisterModel(String manufacturer, String modelName, Integer standardCapacity, Double fuelCapacity,
                                 Double maximumRange, Double cruisingSpeed, String image) {}
 
-    /**
-     * US101/US202 — regista um modelo e propaga-o às outras réplicas.
-     * Sem transação à volta: não se segura uma ligação à BD enquanto se espera pelos pares.
-     */
+    /** US101/US202 — regista um modelo. */
+    @Transactional
     public AircraftModelState register(RegisterModel cmd) {
         // Validação primeiro (400 antes de qualquer pedido na rede).
         Manufacturer manufacturer = Manufacturer.fromName(cmd.manufacturer());
@@ -67,78 +53,38 @@ public class AircraftModelService {
         if (repository.existsById(name)) {
             throw new AircraftModelAlreadyExistsException(name);
         }
-        // Pode ter sido criado noutra réplica há instantes e ainda não ter chegado aqui.
-        var remote = fanOut.askAll("model uniqueness", p -> peerClient.findModel(p, name).orElse(null));
-        if (!remote.responses().isEmpty()) {
-            remote.responses().values().forEach(replication::apply); // read repair
-            throw new AircraftModelAlreadyExistsException(name);
-        }
-
         AircraftModel model = AircraftModel.register(name, manufacturer, specs, image, clock.instant(), replicaId);
-        AircraftModelState state = AircraftModelState.of(repository.save(model));
-        replication.propagate(state);
-        return state;
+        return AircraftModelState.of(repository.save(model));
     }
 
-    /** Consulta de um modelo: local, ou pedido aos pares se ainda não tiver chegado a esta réplica. */
+    /** Consulta de um modelo. */
+    @Transactional(readOnly = true)
     public Aggregated<AircraftModelState> find(String modelName) {
-        var local = repository.findById(modelName.trim());
-        if (local.isPresent()) {
-            return Aggregated.local(AircraftModelState.of(local.get()), replicaId);
-        }
-        var remote = fanOut.askAll("find model", p -> peerClient.findModel(p, modelName.trim()).orElse(null));
-        AircraftModelState newest = null;
-        String servedBy = null;
-        for (var e : remote.responses().entrySet()) {
-            if (newest == null || e.getValue().newerThan(newest)) {
-                newest = e.getValue();
-                servedBy = e.getKey();
-            }
-        }
-        if (newest == null) {
-            throw new AircraftModelNotFoundException(modelName);
-        }
-        replication.apply(newest); // read repair
-        return new Aggregated<>(newest, remote.unavailable(), servedBy);
+        return Aggregated.local(AircraftModelState.of(requireModel(modelName)), replicaId);
     }
 
-    /** Lista de modelos: local ∪ pares (fica a versão mais recente de cada um). */
+    /** Lista de modelos, por nome. */
+    @Transactional(readOnly = true)
     public Aggregated<List<AircraftModelState>> list() {
-        Map<String, AircraftModelState> merged = new TreeMap<>();
-        repository.findAllByOrderByModelNameAsc().forEach(m -> merged.put(m.getModelName(), AircraftModelState.of(m)));
-        var remote = fanOut.askAll("list models", peerClient::fetchModels);
-        for (List<AircraftModelState> peerModels : remote.responses().values()) {
-            for (AircraftModelState s : peerModels) {
-                AircraftModelState current = merged.get(s.modelName());
-                if (current == null || s.newerThan(current)) {
-                    merged.put(s.modelName(), s);
-                    replication.apply(s); // read repair
-                }
-            }
-        }
-        return new Aggregated<>(new ArrayList<>(merged.values()), remote.unavailable(), replicaId);
+        return Aggregated.local(repository.findAllByOrderByModelNameAsc().stream().map(AircraftModelState::of).toList(),
+                replicaId);
     }
 
-    /** US201 — atualiza as especificações (If-Match = revisão lida pelo cliente) e propaga. */
+    /** US201 — atualiza as especificações (If-Match = revisão lida pelo cliente). */
     @Transactional
     public AircraftModelState updateSpecifications(String modelName, Long expectedRevision, Integer standardCapacity,
                                                    Double fuelCapacity, Double maximumRange, Double cruisingSpeed) {
         ModelSpecifications specs = new ModelSpecifications(standardCapacity, fuelCapacity, maximumRange, cruisingSpeed);
         AircraftModel model = requireModel(modelName);
         model.updateSpecifications(specs, expectedRevision, clock.instant(), replicaId);
-        AircraftModelState state = AircraftModelState.of(repository.save(model));
-        replication.propagate(state);
-        return state;
+        return AircraftModelState.of(repository.save(model));
     }
 
-    /** Modelo como entidade local (para associar a uma aeronave). Faz read repair se for preciso. */
+    /** Modelo como entidade local (para associar a uma aeronave). */
     public AircraftModel requireModel(String modelName) {
         if (modelName == null || modelName.isBlank()) {
             throw new IllegalArgumentException("Model name is required.");
         }
-        return repository.findById(modelName.trim()).orElseGet(() -> {
-            find(modelName); // lança 404 se nenhuma réplica o tiver; senão guarda-o localmente
-            return repository.findById(modelName.trim()).orElseThrow(() -> new AircraftModelNotFoundException(modelName));
-        });
+        return repository.findById(modelName.trim()).orElseThrow(() -> new AircraftModelNotFoundException(modelName));
     }
 }

@@ -24,7 +24,7 @@ import pt.isep.sidis.aisafe.aircraft.application.Aggregated;
 import pt.isep.sidis.aisafe.aircraft.application.AircraftModelService;
 import pt.isep.sidis.aisafe.aircraft.application.AircraftModelState;
 import pt.isep.sidis.aisafe.aircraft.application.FleetReportService;
-import pt.isep.sidis.aisafe.aircraft.infrastructure.peers.ReplicaProperties;
+import pt.isep.sidis.aisafe.aircraft.infrastructure.InstanceProperties;
 
 import java.util.List;
 
@@ -33,14 +33,14 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @Tag(name = "Aircraft models", description = "US101, US201, US202, US204")
 @RestController
-@RequestMapping("/api/aircraft-models")
+@RequestMapping("/api/v1/aircraft-models")
 public class AircraftModelController {
 
     private final AircraftModelService models;
     private final FleetReportService reports;
     private final String replicaId;
 
-    public AircraftModelController(AircraftModelService models, FleetReportService reports, ReplicaProperties replica) {
+    public AircraftModelController(AircraftModelService models, FleetReportService reports, InstanceProperties replica) {
         this.models = models;
         this.reports = reports;
         this.replicaId = replica.id();

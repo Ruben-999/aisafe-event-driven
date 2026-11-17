@@ -9,7 +9,7 @@ import pt.isep.sidis.aisafe.auth.api.dto.AuthDtos.LoginResponse;
 import pt.isep.sidis.aisafe.auth.application.LoginService;
 
 @RestController
-@RequestMapping("/api/auth")
+@RequestMapping("/api/v1/auth")
 public class AuthController {
 
     private final LoginService loginService;

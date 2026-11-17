@@ -1,36 +1,35 @@
 package pt.isep.sidis.aisafe.auth.application;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import pt.isep.sidis.aisafe.auth.domain.*;
-import pt.isep.sidis.aisafe.auth.infrastructure.peers.ReplicaProperties;
 
 import java.time.Clock;
 import java.util.List;
 
 /**
  * Casos de uso de gestão de utilizadores (só ADMIN).
- * Cada escrita é guardada localmente e depois propagada às réplicas pares, de forma assíncrona:
- * o cliente recebe a resposta sem esperar pelos pares (disponibilidade > consistência imediata — AP).
+ * Cada escrita é guardada localmente e depois publicada para as outras instâncias (assíncrono, AP + LWW).
  */
 @Service
 public class UserManagementService {
 
     private final SystemUserRepository repository;
     private final PasswordEncoder passwordEncoder;
-    private final UserReplicationService replicationService;
+    private final UserEventPublisher events;
     private final Clock clock;
     private final String replicaId;
 
     public UserManagementService(SystemUserRepository repository, PasswordEncoder passwordEncoder,
-                                 UserReplicationService replicationService, Clock clock,
-                                 ReplicaProperties replicaProperties) {
+                                 UserEventPublisher events, Clock clock,
+                                 @Value("${aisafe.instance.id}") String instanceId) {
         this.repository = repository;
         this.passwordEncoder = passwordEncoder;
-        this.replicationService = replicationService;
+        this.events = events;
         this.clock = clock;
-        this.replicaId = replicaProperties.id();
+        this.replicaId = instanceId;
     }
 
     public SystemUser create(String rawUsername, String rawPassword, Role role) {
@@ -40,7 +39,7 @@ public class UserManagementService {
         }
         SystemUser user = SystemUser.create(username, passwordEncoder.encode(rawPassword), role, clock.instant(), replicaId);
         SystemUser saved = repository.save(user);
-        replicationService.propagate(saved);
+        events.userChanged(saved);
         return saved;
     }
 
@@ -59,7 +58,7 @@ public class UserManagementService {
         SystemUser user = get(rawUsername);
         user.changeStatus(enabled, clock.instant(), replicaId);
         SystemUser saved = repository.save(user);
-        replicationService.propagate(saved);
+        events.userChanged(saved);
         return saved;
     }
 }

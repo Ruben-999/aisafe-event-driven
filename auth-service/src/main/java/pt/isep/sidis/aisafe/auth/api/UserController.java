@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Gestão de utilizadores (só ADMIN — ver SecurityConfig). As escritas são replicadas para as outras réplicas. */
 @RestController
-@RequestMapping("/api/auth/users")
+@RequestMapping("/api/v1/auth/users")
 public class UserController {
 
     private final UserManagementService service;

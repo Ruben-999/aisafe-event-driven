@@ -4,7 +4,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import pt.isep.sidis.aisafe.auth.domain.*;
-import pt.isep.sidis.aisafe.auth.infrastructure.peers.ReplicaProperties;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -22,14 +21,13 @@ class UserManagementServiceTest {
     private static final Instant NOW = Instant.parse("2026-09-28T10:00:00Z");
 
     private final SystemUserRepository repository = mock(SystemUserRepository.class);
-    private final UserReplicationService replication = mock(UserReplicationService.class);
+    private final UserEventPublisher replication = mock(UserEventPublisher.class);
     private UserManagementService service;
 
     @BeforeEach
     void setUp() {
-        ReplicaProperties props = new ReplicaProperties("auth-r1", List.of(), "k", null, null, null);
         service = new UserManagementService(repository, new BCryptPasswordEncoder(4), replication,
-                Clock.fixed(NOW, ZoneOffset.UTC), props);
+                Clock.fixed(NOW, ZoneOffset.UTC), "auth-r1");
         when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -40,7 +38,7 @@ class UserManagementServiceTest {
         assertThat(created.getPasswordHash()).isNotEqualTo("secret123").startsWith("$2");
         assertThat(created.getOriginReplica()).isEqualTo("auth-r1");
         assertThat(created.getUpdatedAt()).isEqualTo(NOW);
-        verify(replication).propagate(created);
+        verify(replication).userChanged(created);
     }
 
     @Test
@@ -61,7 +59,7 @@ class UserManagementServiceTest {
 
         assertThat(updated.isEnabled()).isFalse();
         assertThat(updated.getOriginReplica()).isEqualTo("auth-r1");
-        verify(replication).propagate(updated);
+        verify(replication).userChanged(updated);
     }
 
     @Test

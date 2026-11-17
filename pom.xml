@@ -12,6 +12,7 @@
     <name>aisafe-a2</name>
 
     <modules>
+        <module>aisafe-messaging</module>
         <module>auth-service</module>
         <module>aircraft-service</module>
         <module>airports-service</module>

@@ -1,7 +1,7 @@
 # Catálogo de eventos e comandos
 
 > Contrato entre serviços no A2. **Mudar um evento publicado obriga a atualizar este ficheiro, o pacto
-> (`contracts/pacts/`) e a avisar quem o consome.** Envelope comum e regras em `docs/Desenho-Arquitetura.md` §6.2;
+> (`contracts/pacts/`) e a avisar quem o consome.** Os pactos atuais e quem os verifica: [`contracts/pacts/README.md`](../contracts/pacts/README.md). Envelope comum e regras em `docs/Desenho-Arquitetura.md` §6.2;
 > biblioteca em `aisafe-messaging/README.md`.
 
 ## Regras comuns
@@ -175,7 +175,8 @@ O Auth não usa comandos: cada instância aceita escritas e replica por `auth.us
 
 **Rotas — porquê o id determinístico:** o par origem-destino é único. Com `id = UUID(par)`, todos os pedidos sobre a
 mesma rota (criar, alterar) vão para a mesma dona, e duas criações do mesmo par nas duas instâncias geram o mesmo id
-→ a dona recusa a segunda (409). Os *seeds* do A1 já usavam `nameUUIDFromBytes("seed:LIS-OPO")`.
+→ a dona recusa a segunda (409). Os *seeds* do Routes usam a mesma função (`route:`; no A1 era `seed:`), por isso
+o id de LIS→OPO é sempre `61355009-2d63-3632-8013-2c8e5a3d68a2`, em qualquer instância e em `contracts/examples`.
 
 ---
 

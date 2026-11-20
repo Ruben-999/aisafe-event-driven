@@ -1,84 +1,86 @@
-# Componente Airports — AISafe distribuído
+# Airports — AISafe A2 (CQRS)
 
-Componente 3 de 6 (ver [`../docs/DDD.md`](../docs/DDD.md)). Responsável por **aeroportos**: pistas,
-certificações de modelos, instalações, fotos, horário e contactos (WP2 do PSOFT: US106–US109, US106a,
-US207–US211). Responsável: Tomás.
+Aeroportos, pistas, certificações de modelos, instalações e fotos (US106–US109, US106a, US207, US208, US210, US211).
+Segue o modelo do Aircraft (serviço de referência). Desenho geral: [`../docs/Desenho-Arquitetura.md`](../docs/Desenho-Arquitetura.md)
+· eventos e comandos: [`../docs/Eventos.md`](../docs/Eventos.md) · contratos: [`../contracts/pacts/`](../contracts/pacts/README.md).
 
-- Decisões de desenho: [`docs/Decisoes.md`](docs/Decisoes.md) (as transversais estão no Aircraft)
-- Modelo de domínio: [`docs/Airports-DM.puml`](docs/Airports-DM.puml)
-- Diagramas de sequência: [`SD-certificar-modelo`](docs/SD-certificar-modelo.puml),
-  [`SD-aeroportos-mais-movimentados`](docs/SD-aeroportos-mais-movimentados.puml); o GET reencaminhado é igual ao do
-  Aircraft ([`SD-get-reencaminhado`](../aircraft-service/docs/SD-get-reencaminhado.puml))
-- Contratos com os outros componentes: [`../docs/Contratos-API.md`](../docs/Contratos-API.md)
+## Como funciona
 
-## Em resumo — como está distribuído
-- **Aeroportos particionados** pelo código IATA: cada um vive na réplica que o registou.
-- GET sem o aeroporto local → pares em paralelo → `X-Served-By`. Pesquisas/agrupamentos → todos os shards.
-- **Todas as alterações** (estado, certificação, instalação, foto, horário/contactos) são um `AirportCommand`
-  executado na **réplica dona**; se o pedido chegar a outra réplica, o comando é reencaminhado.
-- **Certificação validada no Aircraft** (o modelo tem de existir e ser do fabricante indicado).
-- **US210** junta os aeroportos de todos os shards com as contagens de rotas do **Routes**.
-- Par em baixo → resposta parcial (`X-Partial-Result`); componente dependente em baixo → 503 explícito.
-
-## Arquitetura interna (DDD)
 ```
-pt.isep.sidis.aisafe.airports
-├── domain/          Airport (aggregate root), IataCode, AirportDetails, AirportState, Runway, ModelCertification,
-│                    Facility, Photo, OperatingHours, AirportContact, repositório, exceções
-├── application/     AirportCommandService, AirportQueryService, AirportStatsService, AirportCommand, AirportView
-├── api/             AirportController, InternalPeerController, ReplicaInfoController, DTOs, GlobalExceptionHandler
-├── infrastructure/  peers (PeerClient, PeerFanOut), remote (Aircraft, Routes), resilience, security, tls, audit
-└── bootstrap/       AirportBootstrapper (aeroportos diferentes por shard)
+ cliente ──HTTP──► qualquer instância
+                     │ POST/PATCH (AirportCommandController)
+                     │   CommandGateway: dona = hash(código IATA) mod 2
+                     ▼
+              aisafe.commands ──► airports.commands.<dona> ──► instância dona (AirportCommandHandlers)
+                                                                │ transação: aeroporto (PostgreSQL) + evento (outbox)
+                     ◄── 201/200/4xx (≤ 3 s) ou 202 ────────────┘
+                                                                OutboxRelay ──► aisafe.events  airports.airport.*
+                                                                                  │ (uma fila por instância)
+          ┌───────────────────────────────────────────────────────────────────────┼──────────────────────────┐
+          ▼                                                                       ▼                          ▼
+ AirportProjector → MongoDB airport_view                 Routes (cópia local, US110)      Flight Ops (US212)
+ GETs (AirportController) em qualquer instância
+
+ Eventos de outros serviços que o Airports consome (cópias locais — substituem o REST do A1):
+   aircraft.model.*  → AircraftModelReplicaProjector → PostgreSQL aircraft_model_ref  (validar a certificação US106a)
+   routes.route.*    → RouteCountProjector           → MongoDB route_ref               (aeroportos mais movimentados US210)
 ```
 
-## API
-| Método | Path | Papéis | US |
-|--------|------|--------|----|
-| POST | `/api/airports` | BACKOFFICE | US106, US207 (instalações/fotos opcionais) |
-| GET | `/api/airports?name=&city=&country=` | todos + SERVICE | US108 (todos os shards) |
-| GET | `/api/airports/{iata}` | todos + SERVICE | US107 (reencaminhado se preciso) |
-| POST | `/api/airports/{iata}/certifications` | BACKOFFICE, ATCC | US106a (validado no Aircraft) |
-| PATCH | `/api/airports/{iata}/status` | BACKOFFICE | US109 (`{"state": "CLOSED"}`) |
-| POST | `/api/airports/{iata}/facilities` | BACKOFFICE | US207 |
-| POST | `/api/airports/{iata}/photos` | BACKOFFICE | US207 |
-| PATCH | `/api/airports/{iata}/details` | BACKOFFICE | US208 (horário e/ou contactos) |
-| GET | `/api/airports/statistics/busiest?limit=` | BACKOFFICE | US210 (usa Routes) |
-| GET | `/api/airports/grouped?by=region\|country` | BACKOFFICE, ATCC | US211 |
-| GET | `/api/replica` | ADMIN, BACKOFFICE, ATCC | estado da réplica e dos circuit breakers |
-| — | `/internal/airports/**` | SERVICE | só entre réplicas |
+| Lado | Onde | Classes |
+|---|---|---|
+| Escrita | PostgreSQL da instância | `command/` (handlers, tipos de eventos, error mapper), `command/reference/` (cópia dos modelos), `application/AirportCommandService`, `AirportCommand`, `AirportEventPayload`, `bootstrap/` |
+| Leitura | MongoDB da instância | `query/` (documentos e projetores), `application/AirportQueryService`, `AirportStatsService` |
+| API | — | `AirportCommandController` (escrita) · `AirportController` (leitura) |
 
-"todos" = BACKOFFICE, ATCC, MAINTENANCE_TECHNICIAN, MAINTENANCE_SUPERVISOR, ADMIN. Os componentes Routes e
-Flight Ops leem `GET /api/airports/{iata}` com o papel SERVICE (mTLS). Erros em RFC 9457: 400 · 401 · 403 · 404 ·
-409 (duplicado, já certificado, transição inválida, concorrência) · 422 (modelo inexistente no Aircraft) · 503.
+**O que mudou em relação ao A1:**
 
-## Como correr (2 réplicas)
+| A1 (síncrono) | A2 (este serviço) |
+|---|---|
+| Escrita reencaminhada por REST para a réplica dona (`/internal/airports/{iata}/commands`) | Comando `airports.airport.register` / `airports.airport.change` pelo broker para a dona; `202` se ela estiver em baixo |
+| `GET` local → senão *fan-out* para os pares (respostas parciais) | `GET` lido da projeção `airport_view`, que todas as instâncias montam a partir de todos os eventos |
+| US106a: `GET /api/aircraft-models/{n}` ao Aircraft (503 se em baixo) | Cópia local dos modelos (`aircraft.model.*`): a certificação valida-se sem o Aircraft |
+| US210: `GET /api/routes/stats/by-airport` ao Routes | Projeção local das rotas (`routes.route.*`): o relatório funciona com o Routes em baixo |
+
+## Respostas da API de escrita
+| Situação | Resposta |
+|---|---|
+| A dona aplicou o comando a tempo | `201`/`200` com a representação, `X-Command-Id`, `X-Command-Owner` |
+| A dona recusou (regra de negócio) | `400`/`404`/`409`/`422`, os mesmos códigos do A1 (`AirportCommandErrorMapper`) |
+| A dona não respondeu em 3 s (em baixo ou lenta) | `202 Accepted` + `Location: /api/v1/commands/{id}` — o comando está na fila durável da dona |
+| Broker indisponível | `503` |
+
+Leituras: `X-Projection-Version` = versão do aeroporto que esta instância já conhece (consistência eventual).
+
+**Certificação com dados ligeiramente atrasados:** um modelo acabado de registar no Aircraft pode ainda não ter chegado
+à cópia local (milissegundos). Nesse caso a certificação é recusada com `422` e basta repetir. É a escolha AP do
+Desenho §7: validar com uma cópia local em vez de depender do Aircraft estar no ar.
+
+## Eventos publicados
+`airports.airport.registered` (US106) e `airports.airport.updated` (US106a, US109, US207, US208). Payload = estado
+completo do aeroporto (`AirportEventPayload`) + `change` (o que mudou). `aggregateVersion` = versão JPA do aeroporto.
+
+## Dados iniciais
+Cada instância de escrita semeia **só os aeroportos de que é dona** (hash do código IATA) e publica os eventos:
+OPO, LIS, FAO, MAD e LHR na r1; JFK na r2. As projeções de todas as instâncias — e as cópias locais do Routes e do
+Flight Ops — ficam com todos os aeroportos (o `deploy.ps1` faz o *replay* da outbox para quem arrancou depois).
+
+## Correr
 ```powershell
-cd infra; docker compose up -d pg-airports-r1 pg-airports-r2; cd ..
-.\scripts\run-airports.ps1 -Replica 1          # http://localhost:8031
-.\scripts\run-airports.ps1 -Replica 2          # http://localhost:8032
+cd infra; docker compose --profile infra --profile airports --profile auth up -d; cd ..
+.\scripts\run.ps1 -Service auth -Replica 1
+.\scripts\run.ps1 -Service airports -Replica 1        # 8031, modo all
+.\scripts\run.ps1 -Service airports -Replica 2        # 8032
+.\scripts\run.ps1 -Service airports -Replica 1 -Role query   # só leitura (sem PostgreSQL)
 ```
-Git Bash: `./scripts/run-airports.sh 1|2`. Com HTTPS + mTLS: `-Tls` / `TLS=1` (ver [`../infra/mtls`](../infra/mtls/README.md)).
-A certificação precisa do Aircraft a correr (8021/8022) e a US210 do Routes (8041/8042).
-
-| Réplica | App | BD | Aeroportos iniciais no shard |
-|---------|-----|----|------------------------------|
-| r1 | 8031 | 5431 | OPO, LIS, FAO |
-| r2 | 8032 | 5432 | MAD, LHR, JFK |
-
-Variáveis: as mesmas do Aircraft (`SERVER_PORT`, `REPLICA_ID`, `DB_*`, `PEERS`, `SEED_SET`, `JWT_SECRET`,
-`SERVICE_API_KEY`, `TLS_*`), com `AIRCRAFT_REPLICAS` e `ROUTES_REPLICAS` para os componentes de que depende.
-
-## Verificado com PostgreSQL e mTLS (2026-10-07)
-- `GET /api/airports/MAD` na r1 → 200, `X-Served-By: airports-r2`.
-- Certificar E195-E2 em JFK através da r1: o modelo é validado no Aircraft (a auditoria do Aircraft regista
-  `principal=aisafe-airports-r1[SERVICE]`, identificado pelo certificado) e a certificação é aplicada na r2 (dona) —
-  o mesmo `requestId` nas três réplicas. Modelo inexistente → 422.
-- `GET /api/airports/grouped?by=country` na r2 junta os dois shards; US210 sem Routes → 503.
 
 ## Testes
-```bash
-./mvnw test     # 47 testes (inclui PeerFanOutTest), H2 em memória
-```
-`AirportDomainTest` (invariantes do agregado), `AirportServicesTest` (reencaminhamento, comandos na dona,
-validação no Aircraft, US210/US211), `AirportApiIntegrationTest` (RBAC, validação, 404/409/422/503, HATEOAS),
-`CircuitBreakerTest` e `TwoReplicasDistributedTest` (duas réplicas reais a falar por HTTP).
+- `AirportApiIntegrationTest` (12) contra RabbitMQ, PostgreSQL, MongoDB e Redis reais (Testcontainers), com esta
+  instância como dona 1 de 2: códigos da dona 1 → 201/200, da dona 2 → 202; eventos do Aircraft e do Routes simulados
+  no broker (certificação com a cópia local, US210 com duplicados ignorados).
+- `AirportDomainTest` (14): regras do agregado.
+- Pact (`contract/`): consumidor de `routes.route.*` e `aircraft.model.*`; produtor de `airports.airport.*`
+  (verifica o pacto do Routes). Ver [`../contracts/pacts/README.md`](../contracts/pacts/README.md).
+
+`../mvnw -pl airports-service -am verify`
+
+Os diagramas `docs/SD-*.puml` são do A1 (síncrono); o modelo de domínio `Airports-DM` mantém-se.

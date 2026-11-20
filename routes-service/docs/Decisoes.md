@@ -61,3 +61,39 @@ do Aircraft/Airports: ver [`../../aircraft-service/docs/Decisoes.md`](../../airc
   mudaram, o valor anterior e o novo (como na última versão do monólito). O histórico vive na réplica dona e é
   servido por reencaminhamento como qualquer GET.
 - Mudar para o estado atual (ex.: desativar uma rota inativa) é um conflito (409), não uma alteração vazia.
+
+---
+
+# A2 — arquitetura assíncrona (CQRS + eventos)
+
+> As decisões acima são do A1 (síncrono). As seguintes substituem as partes de comunicação e de dados; o domínio
+> (agregado `FlightRoute`, histórico, estratégias de ordenação e de pesquisa) mantém-se.
+
+## A2-D1. Id determinístico do par origem-destino
+- **Contexto:** no A1 o id era aleatório e a unicidade do par exigia perguntar a todos os pares; com um par em baixo a
+  verificação ficava parcial (`X-Uniqueness-Check: partial`) e podiam nascer duplicados.
+- **Decisão:** `id = UUID.nameUUIDFromBytes("route:ORIG-DEST")` (`RouteId.forPair`), também usado como chave de
+  partição. O mesmo par dá sempre o mesmo id → a mesma dona → `409` local e exato. Os *seeds* usam a mesma função.
+- **Consequência:** LIS→OPO e OPO→LIS são rotas diferentes (ids diferentes), como no domínio. O id é previsível, o que
+  não é um problema (não é um segredo e as escritas exigem papel ATCC/BO).
+
+## A2-D2. CQRS com escrita na dona e leitura em todas as instâncias
+- Comandos `routes.route.create` / `routes.route.update` para a dona (`202` se estiver em baixo); a dona grava a rota,
+  o histórico e o evento na outbox na mesma transação.
+- `routes.route.*` leva o estado completo **e o histórico** (US111): a projeção `route_view` responde ao histórico sem
+  pedir nada à dona. Os outros serviços ignoram o campo (*tolerant reader*).
+
+## A2-D3. Cópia local dos aeroportos nos dois lados
+- **Escrita** (`airport_ref`, PostgreSQL): estado e coordenadas para validar a US110 e calcular a distância. No A1,
+  com o Airports em baixo não se criavam rotas (503); agora valida-se localmente (AP). Um aeroporto fechado há
+  milissegundos pode ainda aparecer aberto — janela de risco aceite (Desenho §7).
+- **Leitura** (`airport_catalog`, MongoDB): só para o 404 de US209/US216. Duas projeções porque o lado de leitura não
+  tem PostgreSQL quando corre separado (`AISAFE_ROLE=query`).
+
+## A2-D4. Popularidade (US214) com a projeção local dos voos
+- `flightops.flight.*` → `flight_usage` (um documento por voo: rota, estado, versão). A contagem exclui os cancelados
+  (a mesma regra do A1). Com o Flight Ops em baixo a ordenação por popularidade continua a funcionar (no A1 dava 503).
+
+## A2-D5. Endpoints `compatible` e `stats/by-airport`
+- Eram contratos para o Aircraft (US203) e o Airports (US210) no A1. No A2 esses serviços têm projeções próprias de
+  `routes.route.*`, por isso os endpoints ficam só como consultas para utilizadores (BO/ATCC); nenhum serviço os chama.

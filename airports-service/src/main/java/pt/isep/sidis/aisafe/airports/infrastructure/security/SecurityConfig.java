@@ -44,6 +44,7 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/admin/events/replay").hasRole("ADMIN")      // reconstruir projeções (§5.5)
                         .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/commands/*").authenticated()                     // estado de um comando (202)
                         .requestMatchers(HttpMethod.POST, "/api/v1/airports").hasRole(BO)                                  // US106/US207
                         .requestMatchers(HttpMethod.POST, "/api/v1/airports/*/certifications").hasAnyRole(BO, ATCC)        // US106a
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/airports/*/status").hasRole(BO)                        // US109

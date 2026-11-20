@@ -1,6 +1,7 @@
 package pt.isep.sidis.aisafe.airports.application;
 
 import org.springframework.stereotype.Service;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
 import pt.isep.sidis.aisafe.airports.domain.AirportSearchCriteria;
 
 import java.util.Comparator;
@@ -19,6 +20,7 @@ import java.util.stream.Collectors;
  * </ul>
  */
 @Service
+@ConditionalOnQuerySide
 public class AirportStatsService {
 
     private static final String UNSPECIFIED = "Unspecified";

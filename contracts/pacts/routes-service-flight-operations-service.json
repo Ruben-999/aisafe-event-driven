@@ -1,0 +1,60 @@
+{
+  "consumer": {
+    "name": "routes-service"
+  },
+  "messages": [
+    {
+      "contents": {
+        "id": "0d8f6a52-6a8a-4b44-9f0e-3b6f4a7c1e11",
+        "routeId": "61355009-2d63-3632-8013-2c8e5a3d68a2",
+        "status": "SCHEDULED"
+      },
+      "description": "a flight scheduled event",
+      "matchingRules": {
+        "body": {
+          "$.id": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+              }
+            ]
+          },
+          "$.routeId": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+              }
+            ]
+          },
+          "$.status": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        }
+      },
+      "metaData": {
+        "contentType": "application/json",
+        "eventType": "flightops.flight.scheduled"
+      }
+    }
+  ],
+  "metadata": {
+    "pact-jvm": {
+      "version": "4.6.21"
+    },
+    "pactSpecification": {
+      "version": "3.0.0"
+    }
+  },
+  "provider": {
+    "name": "flight-operations-service"
+  }
+}

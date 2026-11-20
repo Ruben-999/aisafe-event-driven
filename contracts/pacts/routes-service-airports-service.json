@@ -1,0 +1,120 @@
+{
+  "consumer": {
+    "name": "routes-service"
+  },
+  "messages": [
+    {
+      "contents": {
+        "iataCode": "OPO",
+        "latitude": 41.2481,
+        "longitude": -8.6814,
+        "status": "CLOSED"
+      },
+      "description": "an airport closed event",
+      "matchingRules": {
+        "body": {
+          "$.iataCode": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "[A-Z]{3}"
+              }
+            ]
+          },
+          "$.latitude": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "decimal"
+              }
+            ]
+          },
+          "$.longitude": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "decimal"
+              }
+            ]
+          },
+          "$.status": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "OPERATIONAL|CLOSED|UNDER_MAINTENANCE"
+              }
+            ]
+          }
+        }
+      },
+      "metaData": {
+        "contentType": "application/json",
+        "eventType": "airports.airport.updated"
+      }
+    },
+    {
+      "contents": {
+        "iataCode": "OPO",
+        "latitude": 41.2481,
+        "longitude": -8.6814,
+        "status": "OPERATIONAL"
+      },
+      "description": "an airport registered event",
+      "matchingRules": {
+        "body": {
+          "$.iataCode": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "[A-Z]{3}"
+              }
+            ]
+          },
+          "$.latitude": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "decimal"
+              }
+            ]
+          },
+          "$.longitude": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "decimal"
+              }
+            ]
+          },
+          "$.status": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "OPERATIONAL|CLOSED|UNDER_MAINTENANCE"
+              }
+            ]
+          }
+        }
+      },
+      "metaData": {
+        "contentType": "application/json",
+        "eventType": "airports.airport.registered"
+      }
+    }
+  ],
+  "metadata": {
+    "pact-jvm": {
+      "version": "4.6.21"
+    },
+    "pactSpecification": {
+      "version": "3.0.0"
+    }
+  },
+  "provider": {
+    "name": "airports-service"
+  }
+}

@@ -1,59 +1,70 @@
 package pt.isep.sidis.aisafe.routes.application;
 
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import pt.isep.sidis.aisafe.routes.domain.FlightRouteRepository;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
 import pt.isep.sidis.aisafe.routes.domain.RouteId;
 import pt.isep.sidis.aisafe.routes.domain.RouteNotFoundException;
 import pt.isep.sidis.aisafe.routes.domain.RouteSearchCriteria;
+import pt.isep.sidis.aisafe.routes.domain.RouteStatus;
 import pt.isep.sidis.aisafe.routes.infrastructure.InstanceProperties;
+import pt.isep.sidis.aisafe.routes.query.RouteDocument;
 
-import java.util.Comparator;
 import java.util.List;
 
 /**
- * Consultas de rotas (US111, US113, US114 e a rede usada em US209, US214–US216) sobre os dados desta instância.
- *
- * <p>Fase 0 do A2: o fan-out síncrono para os pares (A1) foi retirado. Na versão final (CQRS) as leituras são
- * servidas por uma projeção em MongoDB que cada instância monta a partir de <b>todos</b> os eventos
- * {@code routes.route.*}.</p>
+ * Lado de leitura (US111, US113, US114 e a rede usada em US209, US214–US216): tudo servido pela projeção
+ * {@code route_view} no MongoDB desta instância. Qualquer instância responde a qualquer leitura, porque todas recebem
+ * todos os eventos. Consistência eventual: uma escrita acabada de aceitar aparece aqui uns milissegundos depois.
  */
 @Service
+@ConditionalOnQuerySide
 public class RouteQueryService {
 
-    private final FlightRouteRepository repository;
-    private final String replicaId;
+    private final MongoTemplate mongo;
+    private final String instanceId;
 
-    public RouteQueryService(FlightRouteRepository repository, InstanceProperties instance) {
-        this.repository = repository;
-        this.replicaId = instance.id();
+    public RouteQueryService(MongoTemplate mongo, InstanceProperties instance) {
+        this.mongo = mongo;
+        this.instanceId = instance.id();
     }
 
     /** US113 — rota pelo id. */
-    @Transactional(readOnly = true)
     public Aggregated<RouteView> find(String id) {
-        RouteId routeId = new RouteId(id);
-        RouteView view = repository.findById(routeId.value()).map(RouteView::of)
-                .orElseThrow(() -> new RouteNotFoundException(routeId.value(), List.of()));
-        return Aggregated.local(view, replicaId);
+        return Aggregated.local(document(id).toView(), instanceId);
     }
 
     /** US111 — histórico de alterações da rota. */
-    @Transactional(readOnly = true)
     public Aggregated<List<HistoryView>> history(String id) {
-        RouteId routeId = new RouteId(id);
-        List<HistoryView> history = repository.findById(routeId.value())
-                .map(r -> r.getHistory().stream().map(HistoryView::of).toList())
-                .orElseThrow(() -> new RouteNotFoundException(routeId.value(), List.of()));
-        return Aggregated.local(history, replicaId);
+        return Aggregated.local(document(id).history(), instanceId);
     }
 
     /** Pesquisa ordenada por origem e destino. */
-    @Transactional(readOnly = true)
-    public Aggregated<List<RouteView>> search(RouteSearchCriteria criteria) {
-        List<RouteView> result = repository.search(criteria).stream().map(RouteView::of)
-                .sorted(Comparator.comparing(RouteView::originIata).thenComparing(RouteView::destinationIata))
-                .toList();
-        return Aggregated.local(result, replicaId);
+    public Aggregated<List<RouteView>> search(RouteSearchCriteria c) {
+        Criteria criteria = new Criteria();
+        if (c.origin() != null) criteria = criteria.and("originIata").is(c.origin());
+        if (c.destination() != null) criteria = criteria.and("destinationIata").is(c.destination());
+        if (c.airport() != null) {
+            criteria = criteria.orOperator(Criteria.where("originIata").is(c.airport()),
+                    Criteria.where("destinationIata").is(c.airport()));
+        }
+        if (c.activeOnly()) criteria = criteria.and("status").is(RouteStatus.ACTIVE.name());
+        if (c.maxRangeKm() != null) criteria = criteria.and("minimumRangeKm").lte(c.maxRangeKm());
+        if (c.maxCapacity() != null) criteria = criteria.and("minimumCapacity").lte(c.maxCapacity());
+        List<RouteView> result = mongo.find(Query.query(criteria).with(Sort.by("originIata", "destinationIata")),
+                RouteDocument.class).stream().map(RouteDocument::toView).toList();
+        return Aggregated.local(result, instanceId);
+    }
+
+    private RouteDocument document(String id) {
+        RouteId routeId = new RouteId(id);
+        RouteDocument doc = mongo.findById(routeId.value(), RouteDocument.class);
+        if (doc == null) {
+            throw new RouteNotFoundException(routeId.value(), List.of());
+        }
+        return doc;
     }
 }

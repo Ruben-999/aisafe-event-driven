@@ -21,11 +21,27 @@ import pt.isep.sidis.aisafe.routes.domain.RouteAlreadyExistsException;
 import pt.isep.sidis.aisafe.routes.domain.RouteNotFoundException;
 import pt.isep.sidis.aisafe.routes.domain.RouteStateConflictException;
 
+import pt.isep.sidis.aisafe.messaging.commands.CommandRejectedException;
+import pt.isep.sidis.aisafe.messaging.commands.MessagingUnavailableException;
+
 import java.util.stream.Collectors;
 
 /** Converte exceções em respostas RFC 9457 (ProblemDetail) com o código HTTP adequado. */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /** Recusa da instância dona (o código vem do {@code CommandErrorMapper}). */
+    @ExceptionHandler(CommandRejectedException.class)
+    public ProblemDetail commandRejected(CommandRejectedException e) {
+        HttpStatus status = HttpStatus.resolve(e.httpStatus());
+        return problem(status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status, e.getMessage());
+    }
+
+    /** O broker (cluster RabbitMQ) não aceitou o comando. */
+    @ExceptionHandler(MessagingUnavailableException.class)
+    public ProblemDetail messagingUnavailable(MessagingUnavailableException e) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "The message broker is unavailable. Please retry later.");
+    }
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 

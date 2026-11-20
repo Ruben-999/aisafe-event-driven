@@ -1,12 +1,10 @@
 package pt.isep.sidis.aisafe.routes.application.network;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import pt.isep.sidis.aisafe.routes.application.Aggregated;
-import pt.isep.sidis.aisafe.routes.application.AirportDirectory;
+import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
+import pt.isep.sidis.aisafe.routes.application.AirportCatalog;
 import pt.isep.sidis.aisafe.routes.application.FlightUsageDirectory;
-import pt.isep.sidis.aisafe.routes.application.DependencyUnavailableException;
 import pt.isep.sidis.aisafe.routes.application.RouteFlightCount;
 import pt.isep.sidis.aisafe.routes.application.RouteQueryService;
 import pt.isep.sidis.aisafe.routes.application.RouteView;
@@ -24,21 +22,22 @@ import java.util.stream.Collectors;
  *   <li>US209 rotas de/para um aeroporto · US214 rotas ativas ordenadas · US215 distância total · US216 alternativas</li>
  *   <li>Contratos: US203 rotas compatíveis (Aircraft) · US210 nº de rotas por aeroporto (Airports)</li>
  * </ul>
- * No monólito eram queries/JOINs numa só BD; aqui a rede é a junção dos shards de todas as réplicas (respostas
- * parciais assinaladas) e o que pertence a outros componentes é pedido pela API deles (composição via API).
+ * No monólito eram queries/JOINs numa só BD; no A1 a rede era a junção dos shards das réplicas e o que pertencia a
+ * outros componentes era pedido pela API deles. No A2 tudo vem das projeções locais (MongoDB) desta instância: as
+ * rotas ({@code routes.route.*}), o catálogo de aeroportos ({@code airports.airport.*}) e os voos
+ * ({@code flightops.flight.*}).
  */
 @Service
+@ConditionalOnQuerySide
 public class RouteNetworkService {
 
-    private static final Logger log = LoggerFactory.getLogger(RouteNetworkService.class);
-
     private final RouteQueryService queries;
-    private final AirportDirectory airports;
+    private final AirportCatalog airports;
     private final FlightUsageDirectory usage;
     private final Map<String, RouteSortStrategy> sortStrategies;
     private final RouteSearchStrategy searchStrategy;
 
-    public RouteNetworkService(RouteQueryService queries, AirportDirectory airports, FlightUsageDirectory usage,
+    public RouteNetworkService(RouteQueryService queries, AirportCatalog airports, FlightUsageDirectory usage,
                                List<RouteSortStrategy> sortStrategies, RouteSearchStrategy searchStrategy) {
         this.queries = queries;
         this.airports = airports;
@@ -52,22 +51,18 @@ public class RouteNetworkService {
     public record AirportRouteCount(String iataCode, long routeCount) {}
 
     /**
-     * US209 — rotas que partem de ou chegam a um aeroporto. Confirma no Airports que o aeroporto existe (404); se o
-     * Airports estiver em baixo, responde na mesma com as rotas encontradas (leitura → disponibilidade).
+     * US209 — rotas que partem de ou chegam a um aeroporto. Confirma no catálogo local dos aeroportos (alimentado por
+     * {@code airports.airport.*}) que o aeroporto existe (404); não depende de o Airports estar no ar.
      */
     public Aggregated<List<RouteView>> byAirport(String iata) {
         IataCode code = new IataCode(iata);
-        try {
-            if (airports.findAirport(code.value()).isEmpty()) {
-                throw new UnknownAirportException(code.value());
-            }
-        } catch (DependencyUnavailableException e) {
-            log.warn("Airports unavailable; listing routes of {} without validating the airport", code);
+        if (!airports.exists(code.value())) {
+            throw new UnknownAirportException(code.value());
         }
         return queries.search(RouteSearchCriteria.touching(code.value()));
     }
 
-    /** US214 — rotas ativas ordenadas por popularidade (pede os voos ao Flight Ops) ou por distância. */
+    /** US214 — rotas ativas ordenadas por popularidade (projeção local de {@code flightops.flight.*}) ou por distância. */
     public Aggregated<List<RouteUsage>> activeRoutes(String sortBy) {
         String key = sortBy == null || sortBy.isBlank() ? "popularity" : sortBy.trim().toLowerCase();
         RouteSortStrategy strategy = sortStrategies.get(key);
@@ -77,7 +72,7 @@ public class RouteNetworkService {
         Aggregated<List<RouteView>> network = queries.search(RouteSearchCriteria.activeNetwork());
         Map<String, Long> flights = strategy.needsUsage()
                 ? usage.flightsByRoute().stream().collect(Collectors.toMap(RouteFlightCount::routeId, RouteFlightCount::flights, Long::sum))
-                : null; // Flight Ops em baixo → DependencyUnavailableException → 503 (sem contagens não há ranking)
+                : null;
         List<RouteUsage> usages = network.value().stream()
                 .map(r -> new RouteUsage(r, flights == null ? null : flights.getOrDefault(r.id(), 0L)))
                 .toList();
@@ -100,12 +95,8 @@ public class RouteNetworkService {
             throw new IllegalArgumentException("Origin and destination must be different airports.");
         }
         for (IataCode code : List.of(from, to)) {
-            try {
-                if (airports.findAirport(code.value()).isEmpty()) {
-                    throw new UnknownAirportException(code.value());
-                }
-            } catch (DependencyUnavailableException e) {
-                log.warn("Airports unavailable; searching alternatives without validating {}", code);
+            if (!airports.exists(code.value())) {
+                throw new UnknownAirportException(code.value());
             }
         }
         Aggregated<List<RouteView>> network = queries.search(RouteSearchCriteria.activeNetwork());

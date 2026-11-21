@@ -11,12 +11,10 @@ sistema (Desenho §8, §10). Não há Pact Broker: os ficheiros vivem aqui, no r
 |---|---|---|---|---|
 | `routes-service-airports-service.json` | Routes → Airports | `an airport registered event`, `an airport closed event` | US110: existe, OPERATIONAL, coordenadas · US209/US216: catálogo | ✅ `AirportsProviderPactTest` |
 | `airports-service-routes-service.json` | Airports → Routes | `a route created event` | US210: nº de rotas por aeroporto | ✅ `RoutesProviderPactTest` |
-| `airports-service-aircraft-service.json` | Airports → Aircraft | `an aircraft model registered event` | US106a: o modelo existe e é desse fabricante | ⏳ falta o teste produtor no Aircraft |
-| `routes-service-flight-operations-service.json` | Routes → Flight Ops | `a flight scheduled event` | US214: popularidade (voos por rota) | ⏳ falta o teste produtor no Flight Ops |
+| `airports-service-aircraft-service.json` | Airports → Aircraft | `an aircraft model registered event` | US106a: o modelo existe e é desse fabricante | ✅ `AircraftProviderPactTest` |
+| `routes-service-flight-operations-service.json` | Routes → Flight Ops | `a flight scheduled event` | US214: popularidade (voos por rota) | ✅ `FlightOpsProviderPactTest` |
 
-Os pactos ⏳ já foram verificados à mão contra os exemplos de `contracts/examples/` e contra o código dos produtores
-(`AircraftModelState`, payload de `flightops.flight.*`); falta o teste automático do lado do produtor, que é do serviço
-respetivo (ver «Como acrescentar um produtor»).
+Todos os pactos têm o teste automático do lado do produtor.
 
 ## Como funcionam os testes
 
@@ -26,13 +24,13 @@ respetivo (ver «Como acrescentar um produtor»).
   Ao passar, escreve o pacto nesta pasta (`pact.rootDir`).
 - **Produtor** (`*ProviderPactTest`, `@Provider` + `@PactFolder("../contracts/pacts")`): para cada mensagem de cada
   pacto em que é produtor, um método `@PactVerifyProvider("<descrição>")` constrói o payload com o **mesmo código** que a
-  dona usa antes de gravar na outbox (`AirportEventPayload.of`, `RouteEventPayload.of`) a partir de um agregado real.
+  dona usa antes de gravar na outbox (`AirportEventPayload.of`, `RouteEventPayload.of`, `AircraftModelState.of`, `FlightView.of`) a partir de um agregado real.
   O Pact compara-o com o pacto. `@IgnoreNoPactsToVerify`: sem pactos para esse produtor, não falha.
 - Campos a mais no payload são permitidos (*tolerant reader*, `docs/Eventos.md`); campos em falta ou com outro tipo
   fazem o teste do produtor falhar.
 
 ```powershell
-.\mvnw.cmd -pl airports-service,routes-service test '-Dtest=*PactTest' '-Dsurefire.failIfNoSpecifiedTests=false'
+.\mvnw.cmd -pl aircraft-service,airports-service,routes-service,flight-operations-service test '-Dtest=*PactTest' '-Dsurefire.failIfNoSpecifiedTests=false'
 ```
 (Os testes Pact também correm no `.\mvnw.cmd verify` normal.)
 

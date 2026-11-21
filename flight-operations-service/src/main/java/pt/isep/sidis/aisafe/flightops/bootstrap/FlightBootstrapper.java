@@ -24,7 +24,7 @@ import java.util.UUID;
 
 /**
  * Voos iniciais (lado de escrita), coerentes com os seeds dos outros serviços (aeronaves do Aircraft, rotas com ids
- * determinísticos {@code UUID("seed:ORIG-DEST")}). Cada instância semeia só os voos das aeronaves de que é
+ * determinísticos {@code UUID("route:ORIG-DEST")}, como o Routes ({@code docs/Eventos.md})). Cada instância semeia só os voos das aeronaves de que é
  * <b>dona</b> e publica {@code flightops.flight.scheduled}, para chegarem às projeções (Flight Ops leitura, Aircraft
  * horas de operação e unicorns, Maintenance alertas). Ids determinísticos: arrancar outra vez não duplica.
  */
@@ -70,7 +70,7 @@ public class FlightBootstrapper implements CommandLineRunner {
             if (partitioner.ownerOf(s.registration()) != myIndex) continue;
             String id = uuid("seed-flight:" + s.key());
             if (flights.existsById(id)) continue;
-            RouteSnapshot route = new RouteSnapshot(uuid("seed:" + s.origin() + "-" + s.destination()), s.origin(),
+            RouteSnapshot route = new RouteSnapshot(uuid("route:" + s.origin() + "-" + s.destination()), s.origin(),
                     s.destination(), s.minutes());
             ScheduledFlight f = flights.saveAndFlush(ScheduledFlight.seed(id, s.registration(), s.model(), route,
                     new FlightSchedule(today.plusDays(s.dayOffset()), LocalTime.parse(s.time())), instanceId));

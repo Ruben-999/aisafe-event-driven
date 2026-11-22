@@ -373,7 +373,7 @@ class AircraftApiIntegrationTest {
         assertThat(statusOf("CS-MNB")).isEqualTo("IN_FLIGHT");
     }
 
-    // --- Projeções de outros contextos e /api/v2/unicorns ---
+    // --- Projeções de outros contextos (US203, US204, US206) ---
 
     private void publishEvent(String type, String aggregateId, long version, Map<String, Object> payload) {
         EventEnvelope e = new EventEnvelope(UUID.randomUUID().toString(), type, 1, aggregateId, version, Instant.now(),
@@ -382,56 +382,30 @@ class AircraftApiIntegrationTest {
                 MessageBuilder.withBody(json.writeValueAsBytes(e)).setContentType(MessageProperties.CONTENT_TYPE_JSON).build());
     }
 
-    private tools.jackson.databind.JsonNode unicornOf(String body, String reg) {
-        for (var u : json.readTree(body).get("unicorns")) {
-            if (u.get("registrationNumber").asString().equals(reg)) return u;
-        }
-        return null;
-    }
-
     @Test
-    void unicornsJoinThreeContextsAreTimeDependentAndCachedInRedis() throws Exception {
+    void flightProjectionFeedsOperationalHoursAndTopUtilizedModels() throws Exception {
         assertThat(partitioner.ownerOf("CS-MND")).isEqualTo(1);
         mvc.perform(json(post("/api/v1/aircrafts"), BO, aircraft("CS-MND", "A320", "2020-01-01", 150))).andExpect(status().isCreated());
         eventually(get("/api/v1/aircrafts/CS-MND").header("Authorization", ATCC));
-        java.time.LocalDateTime now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
-        for (int h : new int[]{2, 4, 6}) {   // 3 voos nas próximas 24 h → TIRED
-            java.time.LocalDateTime dep = now.plusHours(h);
-            String id = UUID.randomUUID().toString();
-            publishEvent("flightops.flight.scheduled", id, 0, Map.of("id", id, "aircraftRegistration", "CS-MND",
-                    "aircraftModel", "A320", "date", dep.toLocalDate().toString(),
-                    "time", dep.toLocalTime().withNano(0).toString(), "estimatedFlightTimeMinutes", 60, "status", "SCHEDULED"));
-        }
-        String rec = UUID.randomUUID().toString();   // manutenção concluída hoje → não está vencida
-        publishEvent("maintenance.record.completed", rec, 2, Map.of("id", rec, "aircraftRegistration", "CS-MND",
-                "status", "COMPLETED", "completionDate", java.time.LocalDate.now().toString()));
+
+        java.time.LocalDateTime dep = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(2);
+        String flightId = UUID.randomUUID().toString();
+        publishEvent("flightops.flight.scheduled", flightId, 0, Map.of("id", flightId, "aircraftRegistration", "CS-MND",
+                "aircraftModel", "A320", "date", dep.toLocalDate().toString(),
+                "time", dep.toLocalTime().withNano(0).toString(), "estimatedFlightTimeMinutes", 90, "status", "SCHEDULED"));
 
         Instant deadline = Instant.now().plusSeconds(15);
-        tools.jackson.databind.JsonNode mnd;
-        MvcResult r;
+        String hoursBody;
         do {
-            Thread.sleep(300);
-            r = mvc.perform(get("/api/v2/unicorns").header("Authorization", ATCC)).andExpect(status().isOk()).andReturn();
-            mnd = unicornOf(r.getResponse().getContentAsString(), "CS-MND");
-        } while ((mnd == null || !"TIRED".equals(mnd.get("mood").asString())) && Instant.now().isBefore(deadline));
-        assertThat(mnd.get("mood").asString()).isEqualTo("TIRED");
-        assertThat(mnd.get("flightsNext24h").asInt()).isEqualTo(3);
-        assertThat(mnd.get("emoji").asString()).isEqualTo("🥱");
-        String body = r.getResponse().getContentAsString();
-        assertThat(unicornOf(body, "CS-TNA").get("mood").asString()).isEqualTo("GRUMPY");  // seed UNDER_MAINTENANCE
-        assertThat(json.readTree(body).get("computedAt")).isNotNull();
+            Thread.sleep(200);
+            hoursBody = mvc.perform(get("/api/v1/aircrafts/operational-hours?size=100").header("Authorization", ATCC))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        } while (!hoursBody.contains("CS-MND") && Instant.now().isBefore(deadline));
+        assertThat(hoursBody).contains("CS-MND");
 
-        // segunda chamada: da cache do Redis; um evento novo invalida-a
-        mvc.perform(get("/api/v2/unicorns").header("Authorization", ATCC)).andExpect(header().string("X-Cache", "HIT"));
-        String rec2 = UUID.randomUUID().toString();
-        publishEvent("maintenance.record.requested", rec2, 0, Map.of("id", rec2, "aircraftRegistration", "CS-MND", "status", "REQUESTED"));
-        Thread.sleep(1500);
-        mvc.perform(get("/api/v2/unicorns").header("Authorization", ATCC)).andExpect(header().string("X-Cache", "MISS"));
-        mvc.perform(get("/api/v2/unicorns").header("Authorization", TECH)).andExpect(status().isForbidden());
-
-        // as mesmas projeções alimentam US206 (horas de operação)
-        MvcResult hours = mvc.perform(get("/api/v1/aircrafts/operational-hours?size=100").header("Authorization", ATCC)).andReturn();
-        assertThat(hours.getResponse().getContentAsString()).contains("CS-MND");
+        mvc.perform(get("/api/v1/aircraft-models/top-utilized").header("Authorization", ATCC))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("A320")));
     }
 
     @Test

@@ -39,10 +39,10 @@ publica o que lhe acontece e os outros mantêm a sua própria vista dos dados."*
 |---|---|---|
 | CQRS nos recursos de domínio (aircraft/maintenance, airports/routes, flight ops) | Lado de escrita (PostgreSQL) e de leitura (MongoDB) separados em cada serviço; leitura atualizada só por eventos | §5 |
 | AMQP + message broker entre serviços | RabbitMQ (cluster de 3 nós), eventos e comandos | §6 |
-| Endpoints externos continuam HTTP REST | `/api/v1/...` (+ `/api/v2/unicorns`), OpenAPI | §8 |
+| Endpoints externos continuam HTTP REST | `/api/v1/...`, OpenAPI | §8 |
 | Database-per-Service (BD dedicada por **instância**) | Cada instância tem o seu PostgreSQL e MongoDB (e o seu Redis, para dados temporários) | §4 |
 | ≥ 2 instâncias de cada serviço | 2 instâncias (r1, r2) de cada um dos 6 serviços | §4 |
-| Testes de integração Postman, incluindo `/api/v2/unicorns` | Coleção Postman + mock server; unicorns é uma projeção do lado de leitura | §8, §10 |
+| Testes de integração Postman | Coleção Postman ponta-a-ponta com *polling* assíncrono cobrindo todos os fluxos | §8, §10 |
 | Documentar decisões, modelo de consistência, padrões de comunicação, tolerância a falhas | Este documento + `docs/` + C4/C4+1 | §7, §9 |
 
 ---
@@ -76,7 +76,7 @@ O monólito PSOFT continua a ser referência só de leitura no repositório do A
 | # (N) | Serviço | Bounded context | CQRS | Event Sourcing |
 |---|---|---|---|---|
 | 1 | `auth-service` | Utilizadores, login, JWT | Não (não é recurso de domínio do enunciado) | Não |
-| 2 | `aircraft-service` | Modelos e aeronaves; **`/api/v2/unicorns`** | Sim | Não |
+| 2 | `aircraft-service` | Modelos e aeronaves | Sim | Não |
 | 3 | `airports-service` | Aeroportos, pistas, certificações | Sim | Não |
 | 4 | `routes-service` | Rotas | Sim | Não |
 | 5 | `maintenance-service` | Templates e registos de manutenção | Sim | **Sim** (registos de manutenção) |
@@ -116,7 +116,7 @@ caminho dos pedidos**: se cair, o sistema continua a funcionar (não é um SPOF)
 
 ```
                 Cliente (Postman)
-                       │ HTTPS/REST  /api/v1/…  /api/v2/unicorns
+                       │ HTTP/REST  /api/v1/…
      ┌─────────────────┼───────────────────────────────────────────┐
      ▼                 ▼                                           ▼
  aircraft-r1/r2   airports-r1/r2   routes-r1/r2   maintenance-r1/r2   flightops-r1/r2   auth-r1/r2
@@ -210,10 +210,9 @@ Cada instância tem a sua BD de escrita, por isso **cada agregado tem uma instâ
   preparadas para a consulta, e uma cache aí quase não ganharia nada):
   1. **Estado dos comandos** (§5.3): dados chave→valor temporários com TTL.
   2. **Vistas que dependem da hora atual**, que não podem ser só uma projeção porque o resultado muda com o
-     tempo mesmo sem chegar nenhum evento. Exemplos: `/api/v2/unicorns` ("manutenção em atraso") e os alertas de
-     manutenção (US222, que no A1 já eram calculados no pedido). São calculadas na leitura a partir das projeções
-     do Mongo e guardadas no Redis com **TTL curto** (proposta: 30 s), **mais invalidação por evento** (o projetor
-     apaga a entrada quando chega um evento que a altera).
+     tempo mesmo sem chegar nenhum evento. Exemplo: os alertas de manutenção (US222, que no A1 já eram calculados no
+     pedido). São calculados na leitura a partir das projeções do Mongo e guardados no Redis com **TTL curto**
+     (proposta: 30 s), **mais invalidação por evento** (o projetor apaga a entrada quando chega um evento que a altera).
   - As estatísticas (por aeronave, rota, aeroporto) são projeções puras, por isso **não** têm cache.
 - O Redis existe nas instâncias que fazem leitura (modo `query` ou `all`) dos serviços de domínio. Se o Redis
   cair, nada se perde: o estado dos comandos volta a ser `404` e as vistas calculam-se sem cache.
@@ -365,15 +364,6 @@ eventos `auth.user.*` com *last-writer-wins* (`updatedAt`, desempate por instân
 - **OpenAPI** com springdoc e Swagger UI por serviço (já existia no A1).
 - Comandos: `201`/`200` se concluídos dentro do prazo, `202 Accepted` + `Location` se ficarem em fila, `4xx` nas
   regras de negócio. `GET .../commands/{id}` devolve `PENDING | DONE | REJECTED`.
-- **`/api/v2/unicorns`** (obrigatório) no lado de **leitura** do Aircraft:
-  - Uma projeção que só existe no lado de leitura (não há modelo de escrita), alimentada por eventos de 3 contextos:
-    `aircraft.*` (estado), `maintenance.*` (manutenção em atraso ou em curso) e `flightops.*` (carga de voos).
-  - Devolve o "humor" de cada avião em JSON, por exemplo `{ "registration": "CS-TUA", "mood": "GRUMPY", "reasons": [...] }`.
-  - É `v2` porque é uma vista nova sobre recursos que já existem: exemplo de evolução sem partir a `v1`.
-  - Na Postman: **mock server** com o contrato (o pedido do enunciado) **e** o endpoint real, com testes iguais nos dois.
-  - Regras do humor (implementadas): SLEEPY (INACTIVE) → GRUMPY (em manutenção ou sem manutenção concluída há 30
-    dias) → EXCITED (IN_FLIGHT) → TIRED (≥ 3 voos nas próximas 24 h) → HAPPY. Calculado na leitura e guardado 30 s no
-    Redis, porque depende da hora. Contrato e exemplo real em `docs/Eventos.md` e `contracts/examples/api-v2-unicorns.json`.
 - **Pact** (testes de contrato), proposta:
   - *Message pacts* para os eventos: o consumidor (ex. Flight Ops) declara o que espera de `aircraft.status-changed`
     e o produtor (Aircraft) verifica.
@@ -426,7 +416,7 @@ Cada cenário fica documentado (`docs/Tolerancia-a-Falhas.md`, como no A1) com o
 | Quorum queues + cluster de 3 nós | O broker não pode ser SPOF | Filas duráveis sim; quorum é extra |
 | PostgreSQL | Escrita transacional (ACID), outbox, inbox, event store | Sim (T6) |
 | MongoDB | Vistas de leitura desnormalizadas (polyglot persistence) | MongoDB citado (T6); uso em CQRS é aplicação nossa |
-| Redis | Dados temporários com TTL (estado dos comandos) e cache das vistas dependentes da hora (unicorns, alertas) | Sim (T6, T9) |
+| Redis | Dados temporários com TTL (estado dos comandos) e cache das vistas dependentes da hora (alertas US222) | Sim (T6, T9) |
 | Transactional Outbox / Inbox | Não perder nem duplicar efeitos entre a BD e o broker | Idempotência sim (T6, T8); outbox é extra |
 | Event Sourcing | Auditoria e histórico dos registos de manutenção | Sim (T6, T8) |
 | Saga (coreografia) | Consistência entre Maintenance e Aircraft sem 2PC | Sim (T7, T8) |
@@ -498,7 +488,7 @@ inteiros, o que ajuda na avaliação individual.
 
 | Pessoa | Trabalho | Padrões de destaque |
 |---|---|---|
-| **Ruben** | Fase 0 · **Aircraft** (incl. `/api/v2/unicorns`) · **Maintenance** · **Flight Ops** | Outbox/inbox, Event Sourcing, Saga por coreografia, CQRS separado em processos, estatísticas como projeções |
+| **Ruben** | Fase 0 · **Aircraft** · **Maintenance** · **Flight Ops** | Outbox/inbox, Event Sourcing, Saga por coreografia, CQRS separado em processos, estatísticas como projeções |
 | **Tomás** | **Airports** · **Routes** · testes de contrato **Pact** | Cópias locais (Routes ← Airports), projeções, contratos de eventos |
 | **Nunu** | **Auth** (replicação por eventos) · **observabilidade** (OTel/Jaeger, Prometheus/Grafana, dashboards) · **coleção Postman** · diagramas **C4/C4+1** | Tracing através do broker, métricas das filas, cenários de tolerância a falhas |
 
@@ -507,6 +497,6 @@ O Ruben revê as integrações (eventos entre serviços) antes de cada merge par
 ---
 
 ## 15. O que fica para quem implementa
-Nomes de classes e pacotes; intervalo do relay da outbox; regras exatas do humor dos unicorns; TTLs de retry; layout
+Nomes de classes e pacotes; intervalo do relay da outbox; TTLs de retry; layout
 dos dashboards; forma da reconstrução de projeções (§5.5); que endpoints do A1 se mantêm na `v1`. Tudo o que não
 estiver aqui decide quem implementa, regista em `docs/Decisoes.md` e avisa o grupo.

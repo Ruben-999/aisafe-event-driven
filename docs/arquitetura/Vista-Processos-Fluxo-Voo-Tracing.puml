@@ -33,10 +33,10 @@ par Consumo paralelo em 4 bounded contexts (mesmo Trace T1!)
   EVTQ -> MNT : maintenance-r*.events (Span S7) → MongoDB flight_view + invalida AlertCache
 end
 
-CMD2 ..> JAE : OTLP spans (T1)
-CMD1 ..> JAE : OTLP spans (T1)
-QRY ..> JAE : OTLP spans (T1)
-AIR ..> JAE : OTLP spans (T1)
-RTE ..> JAE : OTLP spans (T1)
-MNT ..> JAE : OTLP spans (T1)
+CMD2 --> JAE : OTLP spans (T1)
+CMD1 --> JAE : OTLP spans (T1)
+QRY --> JAE : OTLP spans (T1)
+AIR --> JAE : OTLP spans (T1)
+RTE --> JAE : OTLP spans (T1)
+MNT --> JAE : OTLP spans (T1)
 @enduml

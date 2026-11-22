@@ -1,0 +1,44 @@
+@startuml Vista-Processos-CQRS-Comandos
+title Vista de Processos — Comandos CQRS (caminho normal vs dona em baixo → 202)
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Cliente" as C
+participant "Instância Recetora\n(ex.: aircraft-r1)" as R1
+database "Redis r1\n(CommandStatus)" as RED1
+queue "RabbitMQ\naisafe.commands" as CMDQ
+participant "Instância Dona\n(ex.: aircraft-r2)" as R2
+database "PostgreSQL r2\n(Escrita + Outbox)" as PG2
+queue "RabbitMQ\naisafe.events" as EVTQ
+participant "Projetores\n(r1 e r2)" as PROJ
+database "MongoDB r1/r2\n(Leitura)" as MONGO
+
+C -> R1 : POST /api/v1/aircrafts (CS-NEW)
+R1 -> R1 : owner = hash("CS-NEW") mod 2 + 1 → 2
+R1 -> RED1 : guarda commandId = PENDING (TTL 15m)
+R1 -> CMDQ : publica em aircraft.commands.2\n(direct reply-to + correlationId + traceparent)
+
+alt Dona (aircraft-r2) online e responde em ≤ 2 s
+  CMDQ -> R2 : entrega comando (concorrência 1)
+  R2 -> PG2 : TX única: Inbox + grava agregado\n+ INSERT aisafe_outbox (evento + command.completed + traceparent)
+  R2 --> R1 : reply DONE (201, body)
+  R1 -> RED1 : atualiza commandId = DONE
+  R1 --> C : 201 Created\n(X-Command-Id, X-Command-Owner: aircraft-r2)
+else Dona (aircraft-r2) em baixo ou lenta (> 2 s)
+  R1 --> C : 202 Accepted\nLocation: /api/v1/commands/{commandId}
+  note over CMDQ : Comando permanece persistido na fila\nquorum durável aircraft.commands.2
+  ... aircraft-r2 volta a arrancar ...
+  CMDQ -> R2 : entrega comando em espera
+  R2 -> PG2 : TX única: Inbox + grava agregado + Outbox
+end
+
+== Propagação assíncrona para o lado de leitura ==
+R2 -> PG2 : OutboxRelay lê pendentes (200 ms)
+R2 -> EVTQ : publica aircraft.aircraft.registered\n+ aircraft.command.completed (confirms + traceparent)
+EVTQ -> PROJ : entrega às filas aircraft-r1.events e aircraft-r2.events
+PROJ -> MONGO : upsert aircraft_view se v > atual\n+ atualiza Redis r1/r2 (DONE)
+C -> R1 : GET /api/v1/aircrafts/CS-NEW
+R1 -> MONGO : lê projeção local
+R1 --> C : 200 OK (X-Served-By: aircraft-r1, X-Projection-Version)
+@enduml

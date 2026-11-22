@@ -1,0 +1,75 @@
+@startuml C4-L2-contentores
+title C4 Nível 2 — Contentores do AISafe A2 (CQRS, AMQP e Database-per-Instance)
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam packageStyle rectangle
+
+actor "Cliente Externo\n(Postman / Swagger UI)" as client
+
+package "Serviços Spring Boot 4 / Java 21 (≥ 2 instâncias cada)" {
+  component "auth-r1 / auth-r2\n[:8011, :8012]\nUtilizadores, Login, JWT\n(AP + LWW, sem CQRS)" as auth #DBEAFE
+  component "aircraft-r1 / aircraft-r2\n[:8021, :8022]\nModelos & Aeronaves\n(CQRS role=all)" as aircraft #DBEAFE
+  component "airports-r1 / airports-r2\n[:8031, :8032]\nAeroportos & Certificações\n(CQRS role=all)" as airports #DBEAFE
+  component "routes-r1 / routes-r2\n[:8041, :8042]\nRotas & Rede\n(CQRS role=all)" as routes #DBEAFE
+  component "maintenance-r1 / maintenance-r2\n[:8051, :8052]\nEvent Sourcing + Saga\n(CQRS role=all)" as maint #DBEAFE
+
+  package "Flight Ops — CQRS em Processos Separados" #EFF6FF {
+    component "flightops-cmd-r1 / cmd-r2\n[:8061, :8062]\nEscrita (role=command)" as focmd #BFDBFE
+    component "flightops-qry-r1 / qry-r2\n[:8063, :8064]\nLeitura (role=query)" as foqry #E0F2FE
+  }
+}
+
+package "Bases de Dados Dedicadas por Instância (Database-per-Instance)" #F8FAFC {
+  database "PostgreSQL × 12\npg-<svc>-r1/r2\n(Escrita, Outbox, Inbox,\nCópias Ref., Event Store)" as pg #DCFCE7
+  database "MongoDB × 10\nmongo-<svc>-r1/r2\n(Projeções CQRS de Leitura\n— sem Auth)" as mongo #D1FAE5
+  database "Redis × 10\nredis-<svc>-r1/r2\n(Estado comandos TTL 15m,\nCache alertas US222 30s)" as redis #FEE2E2
+}
+
+queue "Cluster RabbitMQ (3 nós)\nrabbitmq-1/2/3 [:5672..5674]\nQuorum Queues (Raft)\n• aisafe.events (topic)\n• aisafe.commands (direct)\n• *.events.retry / *.events.dlq" as mq #FEF3C7
+
+package "Observabilidade (perfil obs — fora do caminho crítico)" #F3E8FF {
+  component "Jaeger [:16686 / :4318]\nDistributed Tracing (OTLP)" as jaeger #EDE9FE
+  component "Prometheus [:9090]\nScrape /actuator/prometheus\ne rabbitmq_prometheus" as prom #EDE9FE
+  component "Grafana [:3000]\nDashboards pré-configurados" as graf #EDE9FE
+}
+
+client --> auth : HTTP/REST /api/v1/auth/*
+client --> aircraft : HTTP/REST /api/v1/aircraft*
+client --> airports : HTTP/REST /api/v1/airports*
+client --> routes : HTTP/REST /api/v1/routes*
+client --> maint : HTTP/REST /api/v1/maintenance-*
+client --> focmd : POST/PATCH /api/v1/scheduled-flights
+client --> foqry : GET /api/v1/scheduled-flights*
+
+auth --> pg : JDBC (pg-auth-r1/r2)
+aircraft --> pg : Escrita
+aircraft --> mongo : Leitura
+aircraft --> redis : Comandos
+airports --> pg : Escrita
+airports --> mongo : Leitura
+airports --> redis : Comandos
+routes --> pg : Escrita
+routes --> mongo : Leitura
+routes --> redis : Comandos
+maint --> pg : Event Store + Escrita
+maint --> mongo : Leitura
+maint --> redis : Comandos + Alertas
+focmd --> pg : Escrita + Ref.
+foqry --> mongo : Leitura
+foqry --> redis : Comandos
+
+auth <--> mq : AMQP (auth.user.changed)
+aircraft <--> mq : AMQP (comandos + eventos)
+airports <--> mq : AMQP (comandos + eventos)
+routes <--> mq : AMQP (comandos + eventos)
+maint <--> mq : AMQP (comandos + Saga + eventos)
+focmd <--> mq : AMQP (comandos + eventos)
+foqry <-- mq : AMQP (subscrição eventos)
+
+prom --> mq : Scrape :15692..15694
+prom --> aircraft : Scrape :80Nx/actuator/prometheus
+graf --> prom : PromQL
+graf --> jaeger : Trace links
+focmd ..> jaeger : OTLP HTTP (:4318)
+foqry ..> jaeger : OTLP HTTP (:4318)
+@enduml

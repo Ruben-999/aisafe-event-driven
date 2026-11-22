@@ -1,6 +1,7 @@
 package pt.isep.sidis.aisafe.messaging.events;
 
 import com.rabbitmq.client.Channel;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -35,14 +36,21 @@ public class EventDispatcher implements ChannelAwareMessageListener {
     private final RabbitTemplate rabbit;
     private final String instanceId;
     private final int maxAttempts;
+    private final MeterRegistry meters;
 
     public EventDispatcher(List<EventHandler> handlers, ObjectMapper json, RabbitTemplate rabbit, String instanceId,
                            int maxAttempts) {
+        this(handlers, json, rabbit, instanceId, maxAttempts, null);
+    }
+
+    public EventDispatcher(List<EventHandler> handlers, ObjectMapper json, RabbitTemplate rabbit, String instanceId,
+                           int maxAttempts, MeterRegistry meters) {
         this.handlers = List.copyOf(handlers);
         this.json = json;
         this.rabbit = rabbit;
         this.instanceId = instanceId;
         this.maxAttempts = maxAttempts;
+        this.meters = meters;
     }
 
     @Override
@@ -53,23 +61,33 @@ public class EventDispatcher implements ChannelAwareMessageListener {
             event = json.readValue(message.getBody(), EventEnvelope.class);
         } catch (RuntimeException unreadable) {
             log.error("Unreadable event message {} → DLQ: {}", message.getMessageProperties().getMessageId(), unreadable.toString());
+            record("unknown", "dlq");
             forward(message, MessagingNames.deadLetterQueue(instanceId), 0, "unreadable: " + unreadable.getMessage(), channel, tag);
             return;
         }
         try {
             dispatch(event);
             channel.basicAck(tag, false);
+            record(event.eventType(), "ok");
         } catch (RuntimeException failure) {
             int attempt = attemptOf(message) + 1;
             if (attempt < maxAttempts) {
                 log.warn("Event {} ({}) failed on attempt {}/{} → retry later: {}", event.eventId(), event.eventType(),
                         attempt, maxAttempts, failure.toString());
+                record(event.eventType(), "retry");
                 forward(message, MessagingNames.retryQueue(instanceId), attempt, failure.toString(), channel, tag);
             } else {
                 log.error("Event {} ({}) failed {} times → DLQ: {}", event.eventId(), event.eventType(), attempt,
                         failure.toString());
+                record(event.eventType(), "dlq");
                 forward(message, MessagingNames.deadLetterQueue(instanceId), attempt, failure.toString(), channel, tag);
             }
+        }
+    }
+
+    private void record(String eventType, String outcome) {
+        if (meters != null) {
+            meters.counter("aisafe.events.processed", "eventType", eventType, "outcome", outcome).increment();
         }
     }
 

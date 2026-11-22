@@ -28,7 +28,7 @@ class UserManagementServiceTest {
     void setUp() {
         service = new UserManagementService(repository, new BCryptPasswordEncoder(4), replication,
                 Clock.fixed(NOW, ZoneOffset.UTC), "auth-r1");
-        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
     @Test
@@ -46,7 +46,7 @@ class UserManagementServiceTest {
         when(repository.existsById(new Username("atcc"))).thenReturn(true);
 
         assertThatThrownBy(() -> service.create("atcc", "secret123", Role.ATCC)).isInstanceOf(UserAlreadyExistsException.class);
-        verify(repository, never()).save(any());
+        verify(repository, never()).saveAndFlush(any());
         verifyNoInteractions(replication);
     }
 

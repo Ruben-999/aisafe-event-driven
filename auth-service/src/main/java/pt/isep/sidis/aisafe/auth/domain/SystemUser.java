@@ -111,4 +111,5 @@ public class SystemUser {
     public boolean isEnabled() { return enabled; }
     public Instant getUpdatedAt() { return updatedAt; }
     public String getOriginReplica() { return originReplica; }
+    public Long getVersion() { return version; }
 }

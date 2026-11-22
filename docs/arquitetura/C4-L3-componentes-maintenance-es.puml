@@ -1,0 +1,61 @@
+@startuml C4-L3-componentes-maintenance-es
+title C4 Nível 3 — Maintenance Service (Event Sourcing + Saga por Coreografia)
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam packageStyle rectangle
+
+actor "Técnico / Supervisor / ATCC" as user
+
+package "maintenance-service (role=all)" {
+  component "MaintenanceRecordCommandController\nPOST / PATCH complete, component" as recCmdCtrl #EFF6FF
+  component "MaintenanceRecordController\nGET /{id}, /{id}/history, /{id}?at=,\n/alerts (US222), relatórios" as recQryCtrl #EFF6FF
+  component "MaintenanceTemplateController\nGET / POST templates" as tplCtrl #EFF6FF
+
+  package "Escrita + Event Sourcing + Saga" #DCFCE7 {
+    component "MaintenanceCommandSide\n& RecordCommandService" as recCmdSvc
+    component "MaintenanceRecord\n(Event-Sourced Aggregate\n+ sealed RecordEvent)" as agg
+    component "EventStore (JdbcTemplate)\nUNIQUE(aggregate_id, version)\n+ Snapshots a cada 20 eventos" as es
+    component "AircraftSagaReplyHandler\n(consome maintenance-started/rejected\ncom Inbox)" as sagaHdl
+    component "RequestTimeoutJob\n(cancela REQUESTED > 30 s)" as timeoutJob
+    component "ReferenceDataProjector\n(aircraft_ref, model_ref)" as refProj
+  }
+
+  package "Leitura + Cache Temporal" #E0F2FE {
+    component "MaintenanceProjector\n(record_view, record_history,\ntemplate_view, fleet_view, flight_view)" as proj
+    component "RecordQueryService\n(find, findAt(?at=), history)" as qrySvc
+    component "ReportService + AlertCache\n(US222: TTL 30 s + invalidação)" as repSvc
+  }
+}
+
+database "PostgreSQL (maintenance-rN)\nmaintenance_events\nmaintenance_snapshots\naircraft_ref · model_ref\naisafe_outbox · aisafe_inbox" as pg
+database "MongoDB (maintenance-rN)\nrecord_view · record_history\ntemplate_view · fleet_view · flight_view" as mongo
+database "Redis (maintenance-rN)\ncommand-status · alerts-cache" as redis
+queue "Cluster RabbitMQ\naisafe.commands / aisafe.events" as mq
+
+user --> recCmdCtrl
+user --> recQryCtrl
+user --> tplCtrl
+
+recCmdCtrl --> mq : aisafe.commands\n(dona = hash(matrícula))
+mq --> recCmdSvc
+recCmdSvc --> es : load(id) / append(events)
+recCmdSvc --> agg : apply(RecordEvent)
+es --> pg : append-only + outbox (1 tx)
+
+mq --> sagaHdl : aircraft.aircraft.maintenance-*
+sagaHdl --> recCmdSvc : start() ou cancel()
+timeoutJob --> recCmdSvc : cancelExpired(>30s)
+
+mq --> refProj : aircraft.*
+refProj --> pg
+
+mq --> proj : maintenance.* / aircraft.* / flightops.*
+proj --> mongo : upsert projeções + histórico
+proj --> repSvc : invalida AlertCache
+
+recQryCtrl --> qrySvc
+recQryCtrl --> repSvc
+qrySvc --> mongo : consulta atual, /history, ?at=
+repSvc --> mongo
+repSvc --> redis : cache alertas (30 s)
+@enduml

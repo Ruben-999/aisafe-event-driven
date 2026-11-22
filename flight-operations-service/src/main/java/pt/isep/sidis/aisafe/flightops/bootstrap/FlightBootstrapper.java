@@ -26,7 +26,7 @@ import java.util.UUID;
  * Voos iniciais (lado de escrita), coerentes com os seeds dos outros serviços (aeronaves do Aircraft, rotas com ids
  * determinísticos {@code UUID("route:ORIG-DEST")}, como o Routes ({@code docs/Eventos.md})). Cada instância semeia só os voos das aeronaves de que é
  * <b>dona</b> e publica {@code flightops.flight.scheduled}, para chegarem às projeções (Flight Ops leitura, Aircraft
- * horas de operação e unicorns, Maintenance alertas). Ids determinísticos: arrancar outra vez não duplica.
+ * horas de operação, Routes popularidade, Maintenance alertas). Ids determinísticos: arrancar outra vez não duplica.
  */
 @Component
 @ConditionalOnCommandSide

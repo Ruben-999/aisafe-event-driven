@@ -1,0 +1,77 @@
+@startuml C4-L3-componentes-cqrs
+title C4 Nível 3 — Componentes Internos de um Serviço CQRS + aisafe-messaging
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam packageStyle rectangle
+
+actor "Cliente HTTP" as client
+
+package "Serviço de Domínio (ex.: Aircraft / Airports / Routes / Flight Ops)" {
+  package "Camada API (HTTP REST /api/v1)" #EFF6FF {
+    component "CommandController\n(@ConditionalOnCommandSide)\nPOST / PATCH" as cmdCtrl
+    component "QueryController\n(@ConditionalOnQuerySide)\nGET (X-Projection-Version)" as qryCtrl
+    component "CommandStatusController\nGET /api/v1/commands/{id}" as statusCtrl
+    component "OutboxReplayController\nPOST /api/v1/admin/events/replay" as replayCtrl
+    component "SecurityConfig + JwtFilter\n+ AuditFilter + RequestIdFilter" as sec
+  }
+
+  package "Lado de Escrita (@ConditionalOnCommandSide)" #DCFCE7 {
+    component "CommandHandlers\n(Domain CommandService)" as cmdHdl
+    component "Domain Aggregates\n(DDD Invariants)" as dom
+    component "ReferenceDataProjector\n(Cópias locais de outros serviços)" as refProj
+  }
+
+  package "Lado de Leitura (@ConditionalOnQuerySide)" #E0F2FE {
+    component "QueryService & ReportService" as qrySvc
+    component "ReadModelProjectors\n(Idempotentes por aggregateVersion)" as readProj
+    component "CommandStatusProjector" as statusProj
+  }
+
+  package "Biblioteca Partilhada: aisafe-messaging (só infraestrutura)" #FEF3C7 {
+    component "CommandGateway + Partitioner\n(hash(chave) mod 2, request-reply)" as gw
+    component "CommandDispatcher\n(consumo serializado + Inbox)" as cmdDisp
+    component "EventPublisher\n(grava Outbox + W3C traceparent)" as pub
+    component "OutboxRelay\n(polling 200ms + publisher confirms\n+ reinjeção traceparent)" as relay
+    component "EventDispatcher\n(ack manual, retry TTL 5s → DLQ)" as evtDisp
+    component "RedisCommandStatusStore\n(TTL 15 min)" as statusStore
+  }
+}
+
+database "PostgreSQL da Instância\n(Agregados, *_ref,\naisafe_outbox, aisafe_inbox)" as pg
+database "MongoDB da Instância\n(*_view, projeções\ndesnormalizadas)" as mongo
+database "Redis da Instância\n(estado dos comandos)" as redis
+queue "Cluster RabbitMQ\naisafe.commands / aisafe.events" as mq
+
+client --> sec : HTTP/REST + JWT
+sec --> cmdCtrl
+sec --> qryCtrl
+sec --> statusCtrl
+sec --> replayCtrl
+
+cmdCtrl --> gw : send(type, partitionKey, payload)
+gw --> mq : aisafe.commands\n(<svc>.<owner>)
+gw --> statusStore : PENDING / DONE
+
+mq --> cmdDisp : <svc>.commands.<idx>
+cmdDisp --> cmdHdl : transação única
+cmdHdl --> dom : valida invariantes
+cmdHdl --> pg : grava agregado
+cmdHdl --> pub : publica evento
+pub --> pg : INSERT aisafe_outbox\n(mesma transação!)
+relay --> pg : lê pendentes
+relay --> mq : publica aisafe.events\n(com traceparent)
+replayCtrl --> relay : republish(history)
+
+mq --> evtDisp : <instanceId>.events
+evtDisp --> refProj : eventos de referência
+refProj --> pg : upsert *_ref
+evtDisp --> readProj : eventos próprios e externos
+readProj --> mongo : upsert se v > atual
+evtDisp --> statusProj : <svc>.command.*
+statusProj --> statusStore : DONE / REJECTED
+statusStore --> redis
+
+qryCtrl --> qrySvc
+qrySvc --> mongo : leitura local (sem fan-out)
+statusCtrl --> statusStore
+@enduml

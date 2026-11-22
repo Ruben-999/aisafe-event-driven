@@ -26,9 +26,12 @@ public class MessagingSchema implements InitializingBean {
                     message_type  VARCHAR(200)   NOT NULL,
                     aggregate_id  VARCHAR(200),
                     body          VARCHAR(65535) NOT NULL,
+                    traceparent   VARCHAR(200),
                     created_at    TIMESTAMP      NOT NULL,
                     published_at  TIMESTAMP
                 )""");
+        // Migração idempotente para volumes PostgreSQL já existentes antes da propagação de traceparent.
+        jdbc.execute("ALTER TABLE aisafe_outbox ADD COLUMN IF NOT EXISTS traceparent VARCHAR(200)");
         jdbc.execute("CREATE INDEX IF NOT EXISTS ix_aisafe_outbox_pending ON aisafe_outbox (published_at, seq)");
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS aisafe_inbox (

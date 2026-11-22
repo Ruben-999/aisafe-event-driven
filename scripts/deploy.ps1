@@ -59,7 +59,7 @@ foreach ($p in $ports + 8011) {
 }
 $token = (Invoke-RestMethod -Method Post 'http://localhost:8011/api/v1/auth/login' -ContentType 'application/json' `
     -Body '{"username":"admin","password":"admin123"}').token
-foreach ($p in $ports | Where-Object { $_ -notin 8011, 8012 }) {
+foreach ($p in $ports) {
     try {
         $r = Invoke-RestMethod -Method Post "http://localhost:$p/api/v1/admin/events/replay" -Headers @{ Authorization = "Bearer $token" }
         Write-Host "replay :$p -> $($r.republished) eventos"

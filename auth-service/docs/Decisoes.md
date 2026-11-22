@@ -93,7 +93,46 @@ Cada decisão tem o contexto, a opção tomada, as alternativas e as consequênc
   **503** em ~2 s e o `/actuator/health` passa a `DOWN` → um cliente (ou outro componente) sabe que deve
   tentar outra réplica. Sem isto, os pedidos ficavam pendurados 30 s.
 
-## D8. Lista estática de pares
-- **Decisão:** cada réplica conhece os pares pela variável `PEERS`.
-- **Alternativa:** registo de serviços (tipo Eureka) → mais um componente, que teria de ser ele próprio
-  replicado para não ser SPOF. Para o número fixo de réplicas do projeto, a lista estática chega.
+## D8. Lista estática de pares (A1 — substituída no A2)
+- **Decisão (A1):** cada réplica conhece os pares pela variável `PEERS`.
+- **Evolução no A2:** removida com a introdução do RabbitMQ — as réplicas já não se conhecem diretamente.
+
+---
+
+## Decisões específicas do Assignment 2
+
+### A2-D1. Substituição da propagação HTTP + anti-entropia por eventos AMQP (`auth.user.changed`)
+- **Contexto:** no A1, `UserReplicationService` propagava alterações por REST (`PUT /internal/users/{u}`) com mTLS e
+  executava anti-entropia periódica (`GET /internal/users`). No A2, toda a comunicação entre serviços/instâncias é
+  **exclusivamente assíncrona via AMQP**.
+- **Decisão:**
+  - `UserManagementService` grava o utilizador e o evento `auth.user.changed` na `aisafe_outbox` **na mesma transação**
+    (`OutboxUserEventPublisher`), garantindo entrega *at-least-once*.
+  - Cada instância consome `auth.user.changed` na sua fila durável quorum (`auth-r1.events`, `auth-r2.events`) através
+    de `UserReplicaEventHandler`, com `Inbox` (efeito *exactly-once* por `eventId`) e resolução de conflitos **LWW**
+    (`updatedAt`, desempate lexicográfico por `originInstance`).
+  - Se uma instância estiver desligada, as mensagens acumulam-se na sua fila durável no cluster RabbitMQ; se arrancar
+    com a BD vazia (ou antes de a fila existir), `POST /api/v1/admin/events/replay` republica a outbox da outra instância
+    e o estado converge.
+- **Alternativas:** manter `PeerClient` apenas no Auth (viola a regra "entre serviços só AMQP" e exige gerir topologia
+  estática de pares); encaminhar comandos de escrita para uma dona única como nos serviços CQRS (desnecessário porque o
+  Auth já suporta multi-escritor com LWW e beneficia de disponibilidade total mesmo com uma réplica parada).
+- **Consequência:** desacoplamento total entre réplicas, fila durável substitui o retry/anti-entropia manual e mantém-se
+  o modelo **AP + consistência eventual com LWW**.
+
+### A2-D2. Sem CQRS (nem MongoDB/Redis) no `auth-service`
+- **Contexto:** o enunciado pede CQRS para os recursos centrais de domínio (*aircraft & maintenance*, *airports & routes*,
+  *flight operations*).
+- **Decisão:** o Auth mantém uma única base de dados PostgreSQL por instância (`pg-auth-r1` / `pg-auth-r2`), sem modelo
+  de leitura separado em MongoDB nem Redis.
+- **Justificação:** os dados do Auth são pequenos e consultados por chave primária (`username` no login); separar um
+  MongoDB de leitura para 1 tabela de utilizadores adicionaria complexidade operacional e 4 contentores extra sem ganho
+  de escalabilidade nem valor arquitetural.
+
+### A2-D3. Não ignorar eventos com o próprio `originInstance` quando o utilizador está ausente
+- **Contexto:** num cenário de *replay* da outbox após perda da BD local de `auth-r1`, `auth-r2` pode republicar eventos
+  cujo `originInstance` original foi `auth-r1`.
+- **Decisão:** `UserReplicaEventHandler` consulta sempre a BD local; se o utilizador não existir, cria-o; se existir,
+  aplica apenas se `existing.isOlderThan(incoming.updatedAt, incoming.originInstance)`.
+- **Consequência:** o eco dos próprios eventos em funcionamento normal é inofensivo (ignorado por LWW) e o *replay*
+  consegue reconstruir integralmente uma réplica que perdeu dados.

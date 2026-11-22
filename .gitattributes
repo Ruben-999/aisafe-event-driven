@@ -5,3 +5,4 @@ mvnw text eol=lf
 *.ps1 text eol=crlf
 infra/** text eol=lf
 *.yml text eol=lf
+contracts/pacts/*.json text eol=lf

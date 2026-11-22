@@ -1,0 +1,42 @@
+@startuml Vista-Processos-Fluxo-Voo-Tracing
+title Vista de Processos — POST /scheduled-flights Ponta-a-Ponta com Tracing (OpenTelemetry → Jaeger)
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "ATCC" as U
+participant "flightops-cmd-r2\n(:8062)" as CMD2
+queue "RabbitMQ\naisafe.commands" as CMDQ
+participant "flightops-cmd-r1\n(dona :8061)" as CMD1
+database "pg-flightops-cmd-r1\n(Escrita + Cópias Ref.\n+ Outbox)" as PG1
+queue "RabbitMQ\naisafe.events" as EVTQ
+participant "flightops-qry-r1/r2\n(:8063/:8064)" as QRY
+participant "aircraft-r1/r2\n(US204/US206)" as AIR
+participant "routes-r1/r2\n(US214)" as RTE
+participant "maintenance-r1/r2\n(US222)" as MNT
+participant "Jaeger\n(:4318 / :16686)" as JAE
+
+U -> CMD2 : POST /api/v1/scheduled-flights\n(cria Trace T1 / Span S1)
+CMD2 -> CMDQ : flightops.flight.schedule (dona=1)\n[AMQP header: traceparent=T1-S2]
+CMDQ -> CMD1 : consome comando (Span S3, pai=S2)
+CMD1 -> PG1 : valida localmente:\nfo_aircraft_ref, fo_model_ref,\nfo_route_ref, fo_airport_ref,\nsobreposição na mesma matrícula
+CMD1 -> PG1 : TX única: grava ScheduledFlight\n+ aisafe_outbox (guarda traceparent=T1-S3)
+CMD1 --> CMD2 : 201 Created (reply)
+CMD2 --> U : 201 Created
+
+CMD1 -> EVTQ : OutboxRelay publica flightops.flight.scheduled\n[AMQP header: traceparent=T1-S3]
+
+par Consumo paralelo em 4 bounded contexts (mesmo Trace T1!)
+  EVTQ -> QRY : flightops-qry-r*.events (Span S4) → MongoDB flight_view
+  EVTQ -> AIR : aircraft-r*.events (Span S5) → MongoDB flight_activity
+  EVTQ -> RTE : routes-r*.events (Span S6) → MongoDB flight_usage
+  EVTQ -> MNT : maintenance-r*.events (Span S7) → MongoDB flight_view + invalida AlertCache
+end
+
+CMD2 ..> JAE : OTLP spans (T1)
+CMD1 ..> JAE : OTLP spans (T1)
+QRY ..> JAE : OTLP spans (T1)
+AIR ..> JAE : OTLP spans (T1)
+RTE ..> JAE : OTLP spans (T1)
+MNT ..> JAE : OTLP spans (T1)
+@enduml

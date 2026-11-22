@@ -1,0 +1,50 @@
+@startuml Vista-Logica-Eventos
+title Vista Lógica — Bounded Contexts e Fluxo de Eventos (aisafe.events)
+skinparam shadowing false
+skinparam roundcorner 10
+
+rectangle "auth-service\n(Identidade)" as auth #DBEAFE
+rectangle "aircraft-service\n(Frota e Modelos)" as aircraft #DCFCE7
+rectangle "airports-service\n(Aeroportos e Certificações)" as airports #E0F2FE
+rectangle "routes-service\n(Rotas e Rede)" as routes #FEF3C7
+rectangle "maintenance-service\n(Templates, ES e Saga)" as maint #FCE7F3
+rectangle "flight-operations-service\n(cmd → qry separado)" as fo #EDE9FE
+
+queue "Exchange aisafe.events (topic)" as bus #FDE68A
+
+' Auth
+auth --> bus : auth.user.changed
+bus --> auth : auth.user.changed\n(outra réplica: LWW)
+
+' Aircraft
+aircraft --> bus : aircraft.model.*\naircraft.aircraft.*
+bus --> aircraft : aircraft.* (projeções + réplica modelos)
+bus --> airports : aircraft.model.*\n(validar US106a)
+bus --> maint : aircraft.*\n(cópias ref. + resposta Saga)
+bus --> fo : aircraft.*\n(validar US212)
+
+' Airports
+airports --> bus : airports.airport.*
+bus --> airports : airports.airport.* (projeção)
+bus --> routes : airports.airport.*\n(coordenadas US110 + catálogo US209)
+bus --> fo : airports.airport.*\n(estado e certificações US212)
+
+' Routes
+routes --> bus : routes.route.*
+bus --> routes : routes.route.* (projeção + histórico)
+bus --> airports : routes.route.*\n(nº rotas US210)
+bus --> aircraft : routes.route.*\n(rotas compatíveis US203)
+bus --> fo : routes.route.*\n(validar rota US212)
+
+' Maintenance
+maint --> bus : maintenance.template.*\nmaintenance.record.*
+bus --> maint : maintenance.* (projeções + histórico)
+bus --> aircraft : maintenance.record.*\n(Saga: holds / libertar)
+
+' Flight Ops
+fo --> bus : flightops.flight.*
+bus --> fo : flightops.flight.*\n(flightops-qry + índice cmd)
+bus --> aircraft : flightops.flight.*\n(horas US206, top US204)
+bus --> routes : flightops.flight.*\n(popularidade US214)
+bus --> maint : flightops.flight.*\n(horas de voo US222)
+@enduml

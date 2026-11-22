@@ -22,12 +22,12 @@
 | Evento (padrão) | Produtor | Consumidores e para quê |
 |---|---|---|
 | `aircraft.model.*` | Aircraft | Aircraft (cópia dos modelos em todas as instâncias de escrita) · Airports (validar certificação US106a) · Flight Ops (alcance, US212) · Maintenance (modelos dos templates US115) |
-| `aircraft.aircraft.*` | Aircraft | Aircraft leitura (projeção, unicorns) · Flight Ops (validar aeronave US212) · Maintenance (aeronave, Saga) |
+| `aircraft.aircraft.*` | Aircraft | Aircraft leitura (projeção) · Flight Ops (validar aeronave US212) · Maintenance (aeronave, Saga) |
 | `airports.airport.*` | Airports | Airports leitura · Routes (coordenadas e estado, US110/US209) · Flight Ops (estado e certificações, US212) |
-| `routes.route.*` | Routes | Routes leitura · Flight Ops (validar rota US212) · Aircraft (rotas compatíveis US204) · Airports (nº de rotas US210) |
+| `routes.route.*` | Routes | Routes leitura · Flight Ops (validar rota US212) · Aircraft (rotas compatíveis US203) · Airports (nº de rotas US210) |
 | `maintenance.template.*` | Maintenance | Maintenance (cópia dos templates em todas as instâncias de escrita) |
-| `maintenance.record.*` | Maintenance | Maintenance leitura · **Aircraft (Saga)** · Aircraft leitura (unicorns: manutenção em atraso) |
-| `flightops.flight.*` | Flight Ops | Flight Ops leitura · Aircraft (horas de operação US206, unicorns) · Routes (popularidade US214) · Maintenance (horas de voo US222) |
+| `maintenance.record.*` | Maintenance | Maintenance leitura · **Aircraft (Saga)** |
+| `flightops.flight.*` | Flight Ops | Flight Ops leitura · Aircraft (horas de operação US206 e top de modelos US204) · Routes (popularidade US214) · Maintenance (horas de voo US222) |
 | `auth.user.*` | Auth | Auth (a outra instância; replicação total com LWW) |
 | `<serviço>.command.*` | todos | o próprio serviço, lado de leitura (estado dos comandos, `GET /api/v1/commands/{id}`) |
 
@@ -177,28 +177,3 @@ O Auth não usa comandos: cada instância aceita escritas e replica por `auth.us
 mesma rota (criar, alterar) vão para a mesma dona, e duas criações do mesmo par nas duas instâncias geram o mesmo id
 → a dona recusa a segunda (409). Os *seeds* do Routes usam a mesma função (`route:`; no A1 era `seed:`), por isso
 o id de LIS→OPO é sempre `61355009-2d63-3632-8013-2c8e5a3d68a2`, em qualquer instância e em `contracts/examples`.
-
----
-
-## API v2 — `GET /api/v2/unicorns` (Aircraft, lado de leitura)
-
-Humor de cada avião, pedido obrigatório do enunciado. **Não há modelo de escrita**: é uma vista que só existe no lado de
-leitura e junta três contextos através das suas projeções locais (`aircraft_view`, `maintenance_activity` de
-`maintenance.record.*`, `flight_activity` de `flightops.flight.*`). Como depende da hora atual, é calculada na
-leitura e fica 30 s no Redis (`X-Cache: HIT|MISS`), invalidada por eventos.
-
-| Humor | Emoji | Regra (a primeira que se aplica) |
-|---|---|---|
-| `SLEEPY` | 😴 | aeronave INACTIVE |
-| `GRUMPY` | 😾 | UNDER_MAINTENANCE, ou nenhuma manutenção concluída nos últimos 30 dias |
-| `EXCITED` | 🤩 | IN_FLIGHT |
-| `TIRED` | 🥱 | 3 ou mais voos não cancelados nas próximas 24 h |
-| `HAPPY` | 🦄 | caso contrário |
-
-Exemplo real (para o *mock server* do Postman): `contracts/examples/api-v2-unicorns.json`.
-```json
-{ "computedAt": "2026-11-17T03:04:56Z",
-  "unicorns": [ { "registrationNumber": "CS-TVA", "modelName": "737-800", "aircraftStatus": "AVAILABLE",
-                  "mood": "HAPPY", "emoji": "🦄", "reasons": ["Maintained, available and not overworked"],
-                  "flightsNext24h": 0, "lastMaintenance": "2026-11-17" } ] }
-```

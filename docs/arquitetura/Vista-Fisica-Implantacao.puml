@@ -1,0 +1,58 @@
+@startuml Vista-Fisica-Implantacao
+title Vista Física — Implantação Local (14 Instâncias JVM + Docker Compose aisafe-a2)
+skinparam shadowing false
+skinparam roundcorner 10
+
+node "Host Local (Windows / Linux — JDK 21+)" as host {
+  package "Processos Spring Boot (scripts/deploy.ps1)" #EFF6FF {
+    artifact "auth-r1 :8011\nauth-r2 :8012" as a_auth
+    artifact "aircraft-r1 :8021\naircraft-r2 :8022" as a_air
+    artifact "airports-r1 :8031\nairports-r2 :8032" as a_apt
+    artifact "routes-r1 :8041\nroutes-r2 :8042" as a_rte
+    artifact "maintenance-r1 :8051\nmaintenance-r2 :8052" as a_mnt
+    artifact "flightops-cmd-r1 :8061\nflightops-cmd-r2 :8062" as a_fc
+    artifact "flightops-qry-r1 :8063\nflightops-qry-r2 :8064" as a_fq
+  }
+}
+
+node "Docker Engine — Projeto Compose: aisafe-a2 (contentores a2-*)" as docker {
+  package "Cluster RabbitMQ (perfil: infra)" #FEF3C7 {
+    node "a2-rabbitmq-1\nAMQP :5672 · UI :15672 · Prom :15692" as rmq1
+    node "a2-rabbitmq-2\nAMQP :5673 · UI :15673 · Prom :15693" as rmq2
+    node "a2-rabbitmq-3\nAMQP :5674 · UI :15674 · Prom :15694" as rmq3
+    rmq1 <-> rmq2 : Raft / Erlang
+    rmq2 <-> rmq3 : Raft / Erlang
+    rmq1 <-> rmq3 : Raft / Erlang
+  }
+
+  package "Bases de Dados Dedicadas por Instância (perfil: core)" #DCFCE7 {
+    database "Auth PG\n5411 (r1) · 5412 (r2)" as db_auth
+    database "Aircraft\nPG 5421/5422 · Mongo 27021/27022 · Redis 6321/6322" as db_air
+    database "Airports\nPG 5431/5432 · Mongo 27031/27032 · Redis 6331/6332" as db_apt
+    database "Routes\nPG 5441/5442 · Mongo 27041/27042 · Redis 6341/6342" as db_rte
+    database "Maintenance\nPG 5451/5452 · Mongo 27051/27052 · Redis 6351/6352" as db_mnt
+    database "Flight Ops\nPG 5461/5462 (cmd)\nMongo 27061/27062 + Redis 6361/6362 (qry)" as db_fo
+  }
+
+  package "Observabilidade (perfil: obs)" #F3E8FF {
+    node "a2-jaeger\nUI :16686 · OTLP :4317/:4318" as obs_jaeger
+    node "a2-prometheus\nUI :9090" as obs_prom
+    node "a2-grafana\nUI :3000" as obs_graf
+  }
+}
+
+a_auth --> db_auth
+a_air --> db_air
+a_apt --> db_apt
+a_rte --> db_rte
+a_mnt --> db_mnt
+a_fc --> db_fo : PostgreSQL (5461/5462)
+a_fq --> db_fo : Mongo+Redis (2706x/636x)
+
+host --> rmq1 : AMQP (failover 5672,5673,5674)
+obs_prom --> host : Scrape host.docker.internal:8011..8064
+obs_prom --> rmq1 : Scrape :15692..15694
+obs_graf --> obs_prom
+obs_graf --> obs_jaeger
+host ..> obs_jaeger : OTLP HTTP :4318/v1/traces
+@enduml

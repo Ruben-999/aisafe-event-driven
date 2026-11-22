@@ -1,0 +1,39 @@
+@startuml Vista-Processos-Auth-LWW
+title Vista de Processos — Replicação Assíncrona do Auth (auth.user.changed + Outbox/Inbox + LWW)
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "ADMIN" as A
+participant "auth-r1\n(:8011)" as R1
+database "pg-auth-r1\n(system_users,\noutbox, inbox)" as PG1
+queue "RabbitMQ\naisafe.events" as MQ
+participant "auth-r2\n(:8012)" as R2
+database "pg-auth-r2\n(system_users,\noutbox, inbox)" as PG2
+
+A -> R1 : POST /api/v1/auth/users\n{username: "novo", role: "ATCC"}
+R1 -> PG1 : TX única:\nINSERT system_users (updatedAt=T1, origin="auth-r1")\n+ INSERT aisafe_outbox (auth.user.changed)
+R1 --> A : 201 Created
+
+R1 -> MQ : OutboxRelay → aisafe.events\nrouting key: auth.user.changed (confirms)
+MQ -> R1 : fila auth-r1.events (eco próprio)
+R1 -> PG1 : Inbox + LWW (já atualizado → ignora)
+
+MQ -> R2 : fila auth-r2.events
+R2 -> PG2 : TX única: Inbox (eventId)\n+ utilizador não existe → INSERT system_users
+note over R2 : Login de "novo" já funciona em auth-r2
+
+== Alteração concorrente / resolução Last-Writer-Wins ==
+A -> R2 : PATCH /api/v1/auth/users/novo/status\n{enabled: false} (T2 > T1)
+R2 -> PG2 : TX única: UPDATE system_users + INSERT aisafe_outbox
+R2 --> A : 200 OK
+R2 -> MQ : OutboxRelay → auth.user.changed
+MQ -> R1 : fila auth-r1.events
+R1 -> PG1 : TX única: Inbox\n+ existing.isOlderThan(T2, "auth-r2") == true\n→ overwriteWith(incoming)
+note over R1 : Login de "novo" passa a devolver 401 em auth-r1\n(em empate de T, ganha maior originInstance)
+
+== Recuperação de réplica nova ou BD reconstruída ==
+A -> R1 : POST /api/v1/admin/events/replay
+R1 -> MQ : republica histórico de aisafe_outbox
+MQ -> R2 : UserReplicaEventHandler aplica LWW (idempotente)
+@enduml

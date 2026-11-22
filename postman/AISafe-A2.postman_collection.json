@@ -1,0 +1,1681 @@
+{
+  "info": {
+    "_postman_id": "a2c84d91-71d2-4d34-9c41-aisafe-a2-col",
+    "name": "AISafe A2 — End-to-End Integration Suite",
+    "description": "Suite de testes de integração ponta-a-ponta do AISafe A2 (CQRS, AMQP/RabbitMQ, Database-per-Instance, Event Sourcing, Saga por coreografia, Auth LWW e Observabilidade). Usa polling automático para consistência eventual e gera IDs únicos por execução.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "runId", "value": "" },
+    { "key": "runIdLower", "value": "" },
+    { "key": "testUsername", "value": "" },
+    { "key": "testModel", "value": "" },
+    { "key": "testReg", "value": "" },
+    { "key": "testIata", "value": "" },
+    { "key": "adminToken", "value": "" },
+    { "key": "boToken", "value": "" },
+    { "key": "atccToken", "value": "" },
+    { "key": "supervisorToken", "value": "" },
+    { "key": "techToken", "value": "" },
+    { "key": "aircraftModelCmdId", "value": "" },
+    { "key": "routeId", "value": "" },
+    { "key": "flightId", "value": "" },
+    { "key": "templateId", "value": "" },
+    { "key": "seedACheckTemplateId", "value": "" },
+    { "key": "recordId", "value": "" },
+    { "key": "recordVersion", "value": "1" },
+    { "key": "recordRequestedAt", "value": "" },
+    { "key": "rejectedRecordId", "value": "" },
+    { "key": "pendingCommandId", "value": "" },
+    { "key": "pollAttempt", "value": "0" }
+  ],
+  "item": [
+    {
+      "name": "01. Saúde e Observabilidade",
+      "description": "Valida que as réplicas (incluindo Flight Ops separado em cmd/qry) estão UP e expõem métricas Prometheus.",
+      "item": [
+        {
+          "name": "01.1 Health — Auth r1 (e inicialização do runId)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';",
+                  "const alnum = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';",
+                  "const pick = (src, n) => Array.from({ length: n }, () => src[Math.floor(Math.random() * src.length)]).join('');",
+                  "const runId = pick(alnum, 4);",
+                  "const iata = 'Z' + pick(letters, 2);",
+                  "pm.collectionVariables.set('runId', runId);",
+                  "pm.collectionVariables.set('runIdLower', runId.toLowerCase());",
+                  "pm.collectionVariables.set('testUsername', 'e2e.' + runId.toLowerCase());",
+                  "pm.collectionVariables.set('testModel', 'A321-' + runId);",
+                  "pm.collectionVariables.set('testReg', 'CS-' + runId);",
+                  "pm.collectionVariables.set('testIata', iata);",
+                  "pm.collectionVariables.set('pollAttempt', '0');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Auth r1 responde 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{auth1}}/actuator/health"
+          }
+        },
+        {
+          "name": "01.2 Health — Auth r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Auth r2 responde 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{auth2}}/actuator/health"
+          }
+        },
+        {
+          "name": "01.3 Health — Flight Ops cmd-r1 e qry-r1 (CQRS separado)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Flight Ops cmd-r1 responde 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{flightopsCmd1}}/actuator/health"
+          }
+        },
+        {
+          "name": "01.4 Health — Flight Ops qry-r1 (só leitura / MongoDB)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Flight Ops qry-r1 responde 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{flightopsQry1}}/actuator/health"
+          }
+        },
+        {
+          "name": "01.5 Métricas Prometheus — Aircraft r1 (/actuator/prometheus)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Endpoint Prometheus público expõe métricas HTTP e Outbox', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(text).to.include('aisafe_outbox_pending');",
+                  "  pm.expect(text).to.include('http_server_requests_seconds');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{aircraft1}}/actuator/prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Auth — Login e Replicação AMQP (LWW)",
+      "description": "Autentica os 5 papéis em auth-r1 e demonstra replicação assíncrona bidirecional de utilizadores entre auth-r1 e auth-r2 via evento auth.user.changed.",
+      "item": [
+        {
+          "name": "02.1 Login — ADMIN (auth-r1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login ADMIN bem-sucedido', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.role).to.eql('ADMIN');",
+                  "  pm.collectionVariables.set('adminToken', body.token);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"admin\",\"password\":\"admin123\"}" },
+            "url": "{{auth1}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "02.2 Login — BACKOFFICE_OPERATOR (auth-r1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login BACKOFFICE_OPERATOR bem-sucedido', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.collectionVariables.set('boToken', pm.response.json().token);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"backoffice\",\"password\":\"bo123\"}" },
+            "url": "{{auth1}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "02.3 Login — ATCC (auth-r1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login ATCC bem-sucedido', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.collectionVariables.set('atccToken', pm.response.json().token);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"atcc\",\"password\":\"atcc123\"}" },
+            "url": "{{auth1}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "02.4 Login — MAINTENANCE_SUPERVISOR (auth-r1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login MAINTENANCE_SUPERVISOR bem-sucedido', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.collectionVariables.set('supervisorToken', pm.response.json().token);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"supervisor\",\"password\":\"sup123\"}" },
+            "url": "{{auth1}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "02.5 Login — MAINTENANCE_TECHNICIAN (auth-r1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login MAINTENANCE_TECHNICIAN bem-sucedido', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.collectionVariables.set('techToken', pm.response.json().token);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"technician\",\"password\":\"tech123\"}" },
+            "url": "{{auth1}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "02.6 Criar utilizador na r1 (publica auth.user.changed)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Utilizador criado na auth-r1 (201)', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.username).to.eql(pm.collectionVariables.get('testUsername'));",
+                  "  pm.expect(body.enabled).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\":\"{{testUsername}}\",\"password\":\"secret123\",\"role\":\"ATCC\"}"
+            },
+            "url": "{{auth1}}/api/v1/auth/users"
+          }
+        },
+        {
+          "name": "02.7 [Polling] Login do novo utilizador na r2 (replicado via RabbitMQ)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code !== 200 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('auth-r2 autenticou o utilizador replicado por evento AMQP', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().username).to.eql(pm.collectionVariables.get('testUsername'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"{{testUsername}}\",\"password\":\"secret123\"}" },
+            "url": "{{auth2}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "02.8 Desativar utilizador na r2 (LWW + evento auth.user.changed)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Utilizador desativado na auth-r2 (200)', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().enabled).to.eql(false);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\"enabled\":false}" },
+            "url": "{{auth2}}/api/v1/auth/users/{{testUsername}}/status"
+          }
+        },
+        {
+          "name": "02.9 [Polling] Confirmar desativação na r1 (401 após replicação)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code !== 401 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('auth-r1 recusa login (401) após receber auth.user.changed da r2', () => {",
+                  "    pm.response.to.have.status(401);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"username\":\"{{testUsername}}\",\"password\":\"secret123\"}" },
+            "url": "{{auth1}}/api/v1/auth/login"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. Aircraft — CQRS e Encaminhamento à Dona",
+      "description": "Escritas enviadas via RabbitMQ (aisafe.commands) para a instância dona, estado de comando no Redis e leituras na projeção MongoDB da outra instância.",
+      "item": [
+        {
+          "name": "03.1 Registar modelo de aeronave (aircraft-r1 → dona)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Modelo registado (201) com cabeçalhos CQRS', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  pm.expect(pm.response.headers.has('X-Command-Id')).to.be.true;",
+                  "  pm.expect(pm.response.headers.has('X-Command-Owner')).to.be.true;",
+                  "  pm.collectionVariables.set('aircraftModelCmdId', pm.response.headers.get('X-Command-Id'));",
+                  "  pm.expect(pm.response.json().modelName).to.eql(pm.collectionVariables.get('testModel'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"manufacturer\":\"Airbus\",\"modelName\":\"{{testModel}}\",\"standardCapacity\":190,\"fuelCapacity\":26700,\"maximumRange\":7400,\"cruisingSpeed\":833}"
+            },
+            "url": "{{aircraft1}}/api/v1/aircraft-models"
+          }
+        },
+        {
+          "name": "03.2 [Polling] Estado do comando no Redis de aircraft-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && pm.response.json().state === 'DONE';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Estado do comando replicado como DONE no Redis da r2', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().state).to.eql('DONE');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{boToken}}" }],
+            "url": "{{aircraft2}}/api/v1/commands/{{aircraftModelCmdId}}"
+          }
+        },
+        {
+          "name": "03.3 [Polling] Ler modelo na projeção MongoDB de aircraft-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code !== 200 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Projeção model_view em aircraft-r2 devolve o modelo', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().modelName).to.eql(pm.collectionVariables.get('testModel'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{boToken}}" }],
+            "url": "{{aircraft2}}/api/v1/aircraft-models/{{testModel}}"
+          }
+        },
+        {
+          "name": "03.4 Registar aeronave (aircraft-r1 → dona da matrícula)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "// Se o modelo ainda estiver a replicar para a dona da aeronave (422), aguarda e repete.",
+                  "if (pm.response.code === 422 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Aeronave registada (201) na dona', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.registrationNumber).to.eql(pm.collectionVariables.get('testReg'));",
+                  "    pm.expect(body.status).to.eql('AVAILABLE');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"registrationNumber\":\"{{testReg}}\",\"modelName\":\"{{testModel}}\",\"manufacturingDate\":\"2024-01-15\",\"seatingCapacity\":185}"
+            },
+            "url": "{{aircraft1}}/api/v1/aircrafts"
+          }
+        },
+        {
+          "name": "03.5 [Polling] Ler aeronave na projeção MongoDB de aircraft-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code !== 200 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Leitura em aircraft-r2 devolve projeção com X-Projection-Version', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.has('X-Projection-Version')).to.be.true;",
+                  "    pm.expect(pm.response.json().registrationNumber).to.eql(pm.collectionVariables.get('testReg'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{aircraft2}}/api/v1/aircrafts/{{testReg}}"
+          }
+        },
+        {
+          "name": "03.6 Matrícula duplicada na r2 → 409 Conflict (unicidade forte na dona)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Unicidade da matrícula garantida pela dona (409)', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"registrationNumber\":\"{{testReg}}\",\"modelName\":\"{{testModel}}\",\"manufacturingDate\":\"2024-01-15\",\"seatingCapacity\":185}"
+            },
+            "url": "{{aircraft2}}/api/v1/aircrafts"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Airports — CQRS e Cópia Local de Modelos",
+      "description": "Regista um novo aeroporto em airports-r1 e certifica o modelo recém-criado (validando contra a cópia local alimentada por aircraft.model.registered).",
+      "item": [
+        {
+          "name": "04.1 Registar aeroporto (airports-r1 → dona do IATA)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Aeroporto registado (201)', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  pm.expect(pm.response.json().iataCode).to.eql(pm.collectionVariables.get('testIata'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"iataCode\":\"{{testIata}}\",\"name\":\"AISafe E2E Hub\",\"city\":\"Braga\",\"country\":\"Portugal\",\"region\":\"Europe\",\"timezone\":\"Europe/Lisbon\",\"latitude\":41.55,\"longitude\":-8.42,\"runways\":[{\"name\":\"18/36\",\"length\":3200,\"orientation\":\"18\"}]}"
+            },
+            "url": "{{airports1}}/api/v1/airports"
+          }
+        },
+        {
+          "name": "04.2 [Polling] Certificar novo modelo no novo aeroporto (cópia local de Aircraft)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code === 422 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Certificação validada pela cópia local aircraft_model_ref (200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const models = pm.response.json().certifiedModels.map(m => m.modelName);",
+                  "    pm.expect(models).to.include(pm.collectionVariables.get('testModel'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\"manufacturer\":\"Airbus\",\"modelName\":\"{{testModel}}\"}" },
+            "url": "{{airports2}}/api/v1/airports/{{testIata}}/certifications"
+          }
+        },
+        {
+          "name": "04.3 Certificar novo modelo em LIS (para agendar voos LIS → novo IATA)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Modelo certificado em LIS (200)', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\"manufacturer\":\"Airbus\",\"modelName\":\"{{testModel}}\"}" },
+            "url": "{{airports1}}/api/v1/airports/LIS/certifications"
+          }
+        },
+        {
+          "name": "04.4 [Polling] Ler aeroporto na projeção MongoDB de airports-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && (pm.response.json().certifiedModels || []).some(m => m.modelName === pm.collectionVariables.get('testModel'));",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Projeção airport_view em airports-r2 inclui a certificação', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.has('X-Projection-Version')).to.be.true;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{airports2}}/api/v1/airports/{{testIata}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Routes — CQRS, ID Determinístico e Projeções Cruzadas",
+      "description": "Cria rota usando a cópia local dos aeroportos, comprova unicidade local (409) pelo ID determinístico e verifica projeções cruzadas no Airports (US210) e Aircraft (US203).",
+      "item": [
+        {
+          "name": "05.1 [Polling] Criar rota LIS → novo IATA (cópia local de Airports)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code === 422 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Rota criada (201) com distância calculada das coordenadas locais', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.distanceKm).to.be.above(0);",
+                  "    pm.collectionVariables.set('routeId', body.id);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{atccToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"originIata\":\"LIS\",\"destinationIata\":\"{{testIata}}\",\"estimatedFlightTimeMinutes\":60,\"minimumRangeKm\":1000,\"minimumCapacity\":100}"
+            },
+            "url": "{{routes1}}/api/v1/routes"
+          }
+        },
+        {
+          "name": "05.2 Repetir mesma rota na r2 → 409 Conflict (UUID determinístico)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Par duplicado recusado na dona (409)', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{atccToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"originIata\":\"LIS\",\"destinationIata\":\"{{testIata}}\",\"estimatedFlightTimeMinutes\":60,\"minimumRangeKm\":1000,\"minimumCapacity\":100}"
+            },
+            "url": "{{routes2}}/api/v1/routes"
+          }
+        },
+        {
+          "name": "05.3 [Polling] Ler rota na projeção MongoDB de routes-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code !== 200 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Rota disponível em routes-r2 com X-Projection-Version', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.has('X-Projection-Version')).to.be.true;",
+                  "    pm.expect(pm.response.json().destinationIata).to.eql(pm.collectionVariables.get('testIata'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{routes2}}/api/v1/routes/{{routeId}}"
+          }
+        },
+        {
+          "name": "05.4 [Polling] Projeção US210 no Airports (busiest reflete a nova rota)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const iata = pm.collectionVariables.get('testIata');",
+                  "const hit = pm.response.code === 200 && pm.response.json().some(a => a.iataCode === iata && a.routeCount >= 1);",
+                  "if (!hit && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Airports US210 atualizado por evento routes.route.created', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const row = pm.response.json().find(a => a.iataCode === iata);",
+                  "    pm.expect(row).to.not.be.undefined;",
+                  "    pm.expect(row.routeCount).to.be.at.least(1);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{boToken}}" }],
+            "url": "{{airports2}}/api/v1/airports/statistics/busiest"
+          }
+        },
+        {
+          "name": "05.5 [Polling] Projeção US203 no Aircraft (rotas compatíveis)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const routeId = pm.collectionVariables.get('routeId');",
+                  "const hit = pm.response.code === 200 && (pm.response.json().content || []).some(r => r.id === routeId);",
+                  "if (!hit && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Aircraft US203 inclui a nova rota a partir de route_view local', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect((pm.response.json().content || []).some(r => r.id === routeId)).to.be.true;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{aircraft2}}/api/v1/aircrafts/{{testReg}}/compatible-routes?size=100"
+          }
+        }
+      ]
+    },
+    {
+      "name": "06. Flight Ops — CQRS em Processos Separados",
+      "description": "Escritas em flightops-cmd-r1/r2 (PostgreSQL) e leituras em flightops-qry-r1/r2 (MongoDB), alimentando estatísticas do Aircraft (US206) e Routes (US214).",
+      "item": [
+        {
+          "name": "06.1 [Polling] Agendar voo em flightops-cmd-r1 (valida cópias locais de 3 serviços)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "// Se alguma cópia local (aircraft/airport/route) ainda estiver a chegar (404/422), aguarda e repete.",
+                  "if ((pm.response.code === 404 || pm.response.code === 422) && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Voo agendado (201) na instância cmd dona da matrícula', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('SCHEDULED');",
+                  "    pm.collectionVariables.set('flightId', body.id);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{atccToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"aircraftRegistration\":\"{{testReg}}\",\"routeId\":\"{{routeId}}\",\"date\":\"2026-12-20\",\"time\":\"10:00:00\"}"
+            },
+            "url": "{{flightopsCmd1}}/api/v1/scheduled-flights"
+          }
+        },
+        {
+          "name": "06.2 Sobreposição de voo em flightops-cmd-r2 → 409 Conflict (verificação local na dona)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Sobreposição da mesma aeronave recusada com 409', () => {",
+                  "  pm.response.to.have.status(409);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{atccToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"aircraftRegistration\":\"{{testReg}}\",\"routeId\":\"{{routeId}}\",\"date\":\"2026-12-20\",\"time\":\"10:30:00\"}"
+            },
+            "url": "{{flightopsCmd2}}/api/v1/scheduled-flights"
+          }
+        },
+        {
+          "name": "06.3 [Polling] Ler voo no processo de leitura flightops-qry-r1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code !== 200 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('flightops-qry-r1 (processo separado) devolve o voo do MongoDB', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get('X-Served-By')).to.eql('flightops-qry-r1');",
+                  "    pm.expect(pm.response.json().aircraftRegistration).to.eql(pm.collectionVariables.get('testReg'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{flightopsQry1}}/api/v1/scheduled-flights/{{flightId}}"
+          }
+        },
+        {
+          "name": "06.4 Alterar estado do voo para DELAYED em flightops-cmd-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "// flightops-cmd-r2 resolve a matrícula pelo índice local flight_index alimentado por flightops.flight.*",
+                  "if (pm.response.code === 404 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Estado do voo alterado para DELAYED (200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql('DELAYED');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{atccToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\"status\":\"DELAYED\"}" },
+            "url": "{{flightopsCmd2}}/api/v1/scheduled-flights/{{flightId}}/status"
+          }
+        },
+        {
+          "name": "06.5 [Polling] Confirmar DELAYED em flightops-qry-r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && pm.response.json().status === 'DELAYED';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('flightops-qry-r2 reflete o estado DELAYED', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql('DELAYED');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{flightopsQry2}}/api/v1/scheduled-flights/{{flightId}}"
+          }
+        },
+        {
+          "name": "06.6 [Polling] Projeção US206 no Aircraft (horas de operação)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const reg = pm.collectionVariables.get('testReg');",
+                  "const hit = pm.response.code === 200 && (pm.response.json().content || []).some(a => a.registrationNumber === reg && a.flights >= 1);",
+                  "if (!hit && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Aircraft US206 atualizado pelo evento flightops.flight.scheduled', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const row = pm.response.json().content.find(a => a.registrationNumber === reg);",
+                  "    pm.expect(row).to.not.be.undefined;",
+                  "    pm.expect(row.totalMinutes).to.be.at.least(60);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{aircraft2}}/api/v1/aircrafts/operational-hours?size=100"
+          }
+        },
+        {
+          "name": "06.7 [Polling] Projeção US214 no Routes (popularidade da rota)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const routeId = pm.collectionVariables.get('routeId');",
+                  "const hit = pm.response.code === 200 && pm.response.json().some(r => r.id === routeId && r.usageCount >= 1);",
+                  "if (!hit && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Routes US214 atualizado pelo evento flightops.flight.scheduled', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const row = pm.response.json().find(r => r.id === routeId);",
+                  "    pm.expect(row).to.not.be.undefined;",
+                  "    pm.expect(row.usageCount).to.be.at.least(1);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{routes2}}/api/v1/routes/active?sortBy=popularity"
+          }
+        }
+      ]
+    },
+    {
+      "name": "07. Maintenance — Event Sourcing e Saga por Coreografia",
+      "description": "Demonstra Event Sourcing (event store, /history, ?at=<instante>) e Saga por coreografia entre Maintenance e Aircraft (caminho feliz + recusa com compensação).",
+      "item": [
+        {
+          "name": "07.1 Criar template de manutenção para o novo modelo (maintenance-r1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if (pm.response.code === 422 && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Template criado (201)', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    pm.collectionVariables.set('templateId', pm.response.json().id);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{techToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"templateName\":\"E2E-Check-{{runId}}\",\"templateType\":\"INSPECTION\",\"flightHours\":500,\"calendarDays\":30,\"checklist\":[\"Check hydraulics\",\"Inspect avionics\"],\"applicableModels\":[\"{{testModel}}\"]}"
+            },
+            "url": "{{maintenance1}}/api/v1/maintenance-templates"
+          }
+        },
+        {
+          "name": "07.2 Abrir registo de manutenção (inicia Saga → 201 REQUESTED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "if ((pm.response.code === 404 || pm.response.code === 422) && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Registo aberto em estado REQUESTED (201)', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('REQUESTED');",
+                  "    pm.collectionVariables.set('recordId', body.id);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{techToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"aircraftRegistration\":\"{{testReg}}\",\"templateId\":\"{{templateId}}\",\"description\":\"E2E scheduled check\",\"startDate\":\"2026-11-22\",\"expectedDurationMinutes\":180,\"componentCategory\":\"AVIONICS\"}"
+            },
+            "url": "{{maintenance1}}/api/v1/maintenance-records"
+          }
+        },
+        {
+          "name": "07.3 [Polling] Saga aceite pelo Aircraft → registo ONGOING (maintenance-r2)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && pm.response.json().status === 'ONGOING';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Registo passou a ONGOING após confirmação assíncrona do Aircraft', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('ONGOING');",
+                  "    pm.collectionVariables.set('recordVersion', String(body.version));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{techToken}}" }],
+            "url": "{{maintenance2}}/api/v1/maintenance-records/{{recordId}}"
+          }
+        },
+        {
+          "name": "07.4 [Polling] Confirmar aeronave UNDER_MAINTENANCE no Aircraft r2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && pm.response.json().status === 'UNDER_MAINTENANCE';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Aeronave passou a UNDER_MAINTENANCE (não atribuível a voos)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql('UNDER_MAINTENANCE');",
+                  "    pm.expect(pm.response.json().assignableToFlights).to.be.false;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{aircraft2}}/api/v1/aircrafts/{{testReg}}/status"
+          }
+        },
+        {
+          "name": "07.5 Categorizar componente (US217 — novo evento no Event Store)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Componente categorizado para ENGINE (200)', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.component).to.eql('ENGINE');",
+                  "  pm.collectionVariables.set('recordVersion', String(body.version));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{techToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\"componentCategory\":\"ENGINE\"}" },
+            "url": "{{maintenance2}}/api/v1/maintenance-records/{{recordId}}/component"
+          }
+        },
+        {
+          "name": "07.6 Concluir manutenção com If-Match (US119 — liberta aeronave)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Registo concluído (200 COMPLETED)', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('COMPLETED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{techToken}}" },
+              { "key": "If-Match", "value": "\"{{recordVersion}}\"" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"notes\":\"Inspection passed with zero defects\",\"cost\":1850.5,\"actualDurationMinutes\":160}"
+            },
+            "url": "{{maintenance1}}/api/v1/maintenance-records/{{recordId}}/complete"
+          }
+        },
+        {
+          "name": "07.7 [Polling] Confirmar aeronave libertada (AVAILABLE) no Aircraft r1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && pm.response.json().status === 'AVAILABLE';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Aeronave libertada para AVAILABLE após evento maintenance.record.completed', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql('AVAILABLE');",
+                  "    pm.expect(pm.response.json().assignableToFlights).to.be.true;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{atccToken}}" }],
+            "url": "{{aircraft1}}/api/v1/aircrafts/{{testReg}}/status"
+          }
+        },
+        {
+          "name": "07.8 [Polling] Event Sourcing — Histórico completo (/history)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const list = pm.response.code === 200 ? pm.response.json() : [];",
+                  "const ok = list.length >= 4 && list[list.length - 1].event === 'completed';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  if (list.length > 0) pm.collectionVariables.set('recordRequestedAt', list[0].occurredAt);",
+                  "  pm.test('Histórico contém os 4 eventos por ordem (requested → started → categorized → completed)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const types = list.map(e => e.event);",
+                  "    pm.expect(types).to.include.ordered.members([",
+                  "      'requested',",
+                  "      'started',",
+                  "      'categorized',",
+                  "      'completed'",
+                  "    ]);",
+                                    "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{techToken}}" }],
+            "url": "{{maintenance2}}/api/v1/maintenance-records/{{recordId}}/history"
+          }
+        },
+        {
+          "name": "07.9 Event Sourcing — Consulta temporal (?at=<occurredAt do pedido>)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Consulta temporal ?at= devolve o estado histórico REQUESTED', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('REQUESTED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{techToken}}" }],
+            "url": "{{maintenance2}}/api/v1/maintenance-records/{{recordId}}?at={{recordRequestedAt}}"
+          }
+        },
+        {
+          "name": "07.10 Obter template A-Check (para cenário de recusa na CS-TNB)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Template A-Check encontrado', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const list = (pm.response.json()._embedded && pm.response.json()._embedded.templates) || [];",
+                  "  const aCheck = list.find(t => t.name === 'A-Check');",
+                  "  pm.expect(aCheck).to.not.be.undefined;",
+                  "  pm.collectionVariables.set('seedACheckTemplateId', aCheck.id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{techToken}}" }],
+            "url": "{{maintenance1}}/api/v1/maintenance-templates"
+          }
+        },
+        {
+          "name": "07.11 Saga com compensação — abrir manutenção na CS-TNB (IN_FLIGHT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Registo criado em REQUESTED antes da recusa assíncrona do Aircraft', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  pm.collectionVariables.set('rejectedRecordId', pm.response.json().id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{techToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"aircraftRegistration\":\"CS-TNB\",\"templateId\":\"{{seedACheckTemplateId}}\",\"description\":\"Must be rejected (aircraft IN_FLIGHT)\",\"startDate\":\"2026-11-22\",\"expectedDurationMinutes\":120,\"componentCategory\":\"ENGINE\"}"
+            },
+            "url": "{{maintenance1}}/api/v1/maintenance-records"
+          }
+        },
+        {
+          "name": "07.12 [Polling] Confirmar compensação → CANCELLED (maintenance-r2)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const attempt = parseInt(pm.collectionVariables.get('pollAttempt') || '0', 10);",
+                  "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
+                  "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
+                  "const ok = pm.response.code === 200 && pm.response.json().status === 'CANCELLED';",
+                  "if (!ok && attempt < maxAttempts) {",
+                  "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
+                  "  setTimeout(() => {}, delayMs);",
+                  "  postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  pm.test('Saga compensada: registo passou a CANCELLED com motivo de recusa', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('CANCELLED');",
+                  "    pm.expect(body.cancellationReason).to.include('IN_FLIGHT');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{techToken}}" }],
+            "url": "{{maintenance2}}/api/v1/maintenance-records/{{rejectedRecordId}}"
+          }
+        },
+        {
+          "name": "07.13 Alertas de manutenção US222 (cache Redis 30 s)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('US222 devolve relatório de alertas (200)', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json()).to.have.property('alerts');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{supervisorToken}}" }],
+            "url": "{{maintenance2}}/api/v1/maintenance-records/alerts"
+          }
+        }
+      ]
+    },
+    {
+      "name": "08. Resiliência e Replay",
+      "description": "Valida replay idempotente da outbox (reconstrução de projeções) e inclui pedido manual para demonstrar 202 Accepted com instância dona parada.",
+      "item": [
+        {
+          "name": "08.1 Replay da outbox — Aircraft r1 (ADMIN)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Replay do Aircraft devolve 200 com eventos republicados', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().republished).to.be.at.least(1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{aircraft1}}/api/v1/admin/events/replay"
+          }
+        },
+        {
+          "name": "08.2 Replay da outbox — Auth r1 (ADMIN)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Replay do Auth devolve 200 com eventos auth.user.changed republicados', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().republished).to.be.at.least(1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{auth1}}/api/v1/admin/events/replay"
+          }
+        },
+        {
+          "name": "08.3 [Manual — parar aircraft-r2] Criar aeronave CS-PND → 202 Accepted",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Com dona parada devolve 202 (ou 201/409 se ambas estiverem ativas)', () => {",
+                  "  pm.expect([201, 202, 409]).to.include(pm.response.code);",
+                  "  if (pm.response.code === 202) {",
+                  "    pm.expect(pm.response.headers.has('Location')).to.be.true;",
+                  "    const loc = pm.response.headers.get('Location');",
+                  "    pm.collectionVariables.set('pendingCommandId', loc.split('/').pop());",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{boToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"registrationNumber\":\"CS-PND\",\"modelName\":\"A320\",\"manufacturingDate\":\"2023-06-01\",\"seatingCapacity\":160}"
+            },
+            "url": "{{aircraft1}}/api/v1/aircrafts"
+          }
+        }
+      ]
+    }
+  ]
+}

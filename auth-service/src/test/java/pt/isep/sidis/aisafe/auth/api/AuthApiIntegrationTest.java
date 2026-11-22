@@ -7,8 +7,19 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import pt.isep.sidis.aisafe.auth.application.UserEventPayload;
+import pt.isep.sidis.aisafe.auth.application.UserReplicaEventHandler;
 import pt.isep.sidis.aisafe.auth.infrastructure.security.JwtTokenProvider;
+import pt.isep.sidis.aisafe.messaging.EventEnvelope;
+import pt.isep.sidis.aisafe.messaging.MessagingNames;
+import pt.isep.sidis.aisafe.messaging.outbox.Outbox;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -28,6 +39,15 @@ class AuthApiIntegrationTest {
 
     @Autowired
     private JwtTokenProvider tokenProvider;
+
+    @Autowired
+    private Outbox outbox;
+
+    @Autowired
+    private UserReplicaEventHandler replicaEventHandler;
+
+    @Autowired
+    private ObjectMapper json;
 
     private String bearer(String username, String role) {
         return "Bearer " + tokenProvider.generate(username, role).token();
@@ -138,6 +158,64 @@ class AuthApiIntegrationTest {
                 .andExpect(status().isForbidden());
     }
 
+    // --- Replicação por eventos (outbox + LWW) ---
+
+    @Test
+    void creatingAndUpdatingUserWritesAuthUserChangedEventsToOutbox() throws Exception {
+        mvc.perform(json(post("/api/v1/auth/users"), "{\"username\":\"evt.user\",\"password\":\"secret123\",\"role\":\"ATCC\"}")
+                        .header("Authorization", bearer("admin", "ADMIN")))
+                .andExpect(status().isCreated());
+
+        mvc.perform(json(patch("/api/v1/auth/users/evt.user/status"), "{\"enabled\":false}")
+                        .header("Authorization", bearer("admin", "ADMIN")))
+                .andExpect(status().isOk());
+
+        var events = outbox.history(MessagingNames.EVENTS_EXCHANGE).stream()
+                .filter(e -> UserEventPayload.EVENT_USER_CHANGED.equals(e.type()))
+                .filter(e -> e.body().contains("\"username\":\"evt.user\""))
+                .toList();
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).routingKey()).isEqualTo("auth.user.changed");
+        assertThat(events.get(1).body()).contains("\"enabled\":false");
+    }
+
+    @Test
+    void receivingRemoteUserEventReplicatesWithLwwAndInboxIdempotency() throws Exception {
+        String hash = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4).encode("remote123");
+        Instant t1 = Instant.parse("2026-11-22T10:00:00Z");
+        Instant t0 = Instant.parse("2026-11-22T09:00:00Z");
+        Instant t2 = Instant.parse("2026-11-22T11:00:00Z");
+
+        String createEventId = UUID.randomUUID().toString();
+        EventEnvelope created = new EventEnvelope(createEventId, UserEventPayload.EVENT_USER_CHANGED, 1, "remote.op", 0,
+                t1, "auth-r2", UUID.randomUUID().toString(), null,
+                json.valueToTree(Map.of("username", "remote.op", "passwordHash", hash, "role", "BACKOFFICE_OPERATOR",
+                        "enabled", true, "updatedAt", t1.toString(), "originInstance", "auth-r2", "extraField", "ignored")));
+        replicaEventHandler.handle(created);
+        // Duplicado com o mesmo eventId → ignorado pela Inbox
+        replicaEventHandler.handle(created);
+
+        mvc.perform(json(post("/api/v1/auth/login"), "{\"username\":\"remote.op\",\"password\":\"remote123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("BACKOFFICE_OPERATOR"));
+
+        // Evento mais antigo (t0 < t1) → ignorado por LWW (utilizador continua ativo)
+        EventEnvelope stale = new EventEnvelope(UUID.randomUUID().toString(), UserEventPayload.EVENT_USER_CHANGED, 1,
+                "remote.op", 0, t0, "auth-r2", UUID.randomUUID().toString(), null,
+                json.valueToTree(new UserEventPayload("remote.op", hash, "BACKOFFICE_OPERATOR", false, t0, "auth-r2")));
+        replicaEventHandler.handle(stale);
+        mvc.perform(json(post("/api/v1/auth/login"), "{\"username\":\"remote.op\",\"password\":\"remote123\"}"))
+                .andExpect(status().isOk());
+
+        // Evento mais recente (t2 > t1) desativa o utilizador → login passa a devolver 401
+        EventEnvelope disabled = new EventEnvelope(UUID.randomUUID().toString(), UserEventPayload.EVENT_USER_CHANGED, 1,
+                "remote.op", 1, t2, "auth-r2", UUID.randomUUID().toString(), null,
+                json.valueToTree(new UserEventPayload("remote.op", hash, "BACKOFFICE_OPERATOR", false, t2, "auth-r2")));
+        replicaEventHandler.handle(disabled);
+        mvc.perform(json(post("/api/v1/auth/login"), "{\"username\":\"remote.op\",\"password\":\"remote123\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
     // --- Observabilidade ---
 
     @Test
@@ -145,5 +223,12 @@ class AuthApiIntegrationTest {
         mvc.perform(get("/actuator/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void prometheusMetricsEndpointIsPublicAndExposesOutboxGauge() throws Exception {
+        mvc.perform(get("/actuator/prometheus"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("aisafe_outbox_pending")));
     }
 }

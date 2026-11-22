@@ -32,13 +32,14 @@ public class UserManagementService {
         this.replicaId = instanceId;
     }
 
+    @Transactional
     public SystemUser create(String rawUsername, String rawPassword, Role role) {
         Username username = new Username(rawUsername);
         if (repository.existsById(username)) {
             throw new UserAlreadyExistsException(username);
         }
         SystemUser user = SystemUser.create(username, passwordEncoder.encode(rawPassword), role, clock.instant(), replicaId);
-        SystemUser saved = repository.save(user);
+        SystemUser saved = repository.saveAndFlush(user);
         events.userChanged(saved);
         return saved;
     }
@@ -54,10 +55,11 @@ public class UserManagementService {
         return repository.findById(username).orElseThrow(() -> new UserNotFoundException(username));
     }
 
+    @Transactional
     public SystemUser changeStatus(String rawUsername, boolean enabled) {
         SystemUser user = get(rawUsername);
         user.changeStatus(enabled, clock.instant(), replicaId);
-        SystemUser saved = repository.save(user);
+        SystemUser saved = repository.saveAndFlush(user);
         events.userChanged(saved);
         return saved;
     }

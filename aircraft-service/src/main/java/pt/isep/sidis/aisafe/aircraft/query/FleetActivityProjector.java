@@ -1,10 +1,8 @@
 package pt.isep.sidis.aisafe.aircraft.query;
 
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Component;
 import pt.isep.sidis.aisafe.aircraft.query.ActivityDocuments.FlightActivity;
-import pt.isep.sidis.aisafe.aircraft.query.ActivityDocuments.MaintenanceActivity;
 import pt.isep.sidis.aisafe.aircraft.query.ActivityDocuments.RouteDocument;
 import pt.isep.sidis.aisafe.messaging.ConditionalOnQuerySide;
 import pt.isep.sidis.aisafe.messaging.EventEnvelope;
@@ -17,24 +15,22 @@ import java.time.LocalTime;
 import java.util.List;
 
 /**
- * Lado de leitura: projeções dos eventos do Flight Ops, do Maintenance e do Routes (idempotentes pela versão).
- * Como os unicorns dependem destes dados, cada evento invalida a cache deles.
+ * Lado de leitura: projeções dos eventos do Flight Ops e do Routes (idempotentes pela versão), usadas pelas consultas
+ * US203 (rotas compatíveis), US204 (top de modelos) e US206 (horas de operação).
  */
 @Component
 @ConditionalOnQuerySide
 public class FleetActivityProjector implements EventHandler {
 
     private final MongoTemplate mongo;
-    private final ObjectProvider<UnicornCache> unicorns;
 
-    public FleetActivityProjector(MongoTemplate mongo, ObjectProvider<UnicornCache> unicorns) {
+    public FleetActivityProjector(MongoTemplate mongo) {
         this.mongo = mongo;
-        this.unicorns = unicorns;
     }
 
     @Override
     public List<String> routingPatterns() {
-        return List.of("flightops.flight.*", "maintenance.record.*", "routes.route.*");
+        return List.of("flightops.flight.*", "routes.route.*");
     }
 
     @Override
@@ -53,14 +49,6 @@ public class FleetActivityProjector implements EventHandler {
                         p.path("aircraftModel").asString(null), departure, departure.plusMinutes(minutes), minutes,
                         p.get("status").asString(), v));
             }
-        } else if (type.startsWith("maintenance.record.")) {
-            String id = event.aggregateId();
-            MaintenanceActivity current = mongo.findById(id, MaintenanceActivity.class);
-            if (current == null || current.version() < v) {
-                String completion = p.path("completionDate").asString(null);
-                mongo.save(new MaintenanceActivity(id, p.get("aircraftRegistration").asString().toUpperCase(),
-                        p.get("status").asString(), completion == null ? null : LocalDate.parse(completion), v));
-            }
         } else if (type.startsWith("routes.route.")) {
             String id = p.get("id").asString();
             RouteDocument current = mongo.findById(id, RouteDocument.class);
@@ -73,7 +61,5 @@ public class FleetActivityProjector implements EventHandler {
                         p.get("status").asString(), v));
             }
         }
-        UnicornCache cache = unicorns.getIfAvailable();
-        if (cache != null) cache.invalidate();
     }
 }

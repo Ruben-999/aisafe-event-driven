@@ -1334,10 +1334,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Componente categorizado para LANDING_GEAR (200)', () => {",
+                  "pm.test('Componente categorizado para ENGINE (200)', () => {",
                   "  pm.response.to.have.status(200);",
                   "  const body = pm.response.json();",
-                  "  pm.expect(body.component).to.eql('LANDING_GEAR');",
+                  "  pm.expect(body.component).to.eql('ENGINE');",
                   "  pm.collectionVariables.set('recordVersion', String(body.version));",
                   "});"
                 ]
@@ -1350,7 +1350,7 @@
               { "key": "Authorization", "value": "Bearer {{techToken}}" },
               { "key": "Content-Type", "value": "application/json" }
             ],
-            "body": { "mode": "raw", "raw": "{\"componentCategory\":\"LANDING_GEAR\"}" },
+            "body": { "mode": "raw", "raw": "{\"componentCategory\":\"ENGINE\"}" },
             "url": "{{maintenance2}}/api/v1/maintenance-records/{{recordId}}/component"
           }
         },
@@ -1430,24 +1430,24 @@
                   "const maxAttempts = parseInt(pm.environment.get('pollMaxAttempts') || '25', 10);",
                   "const delayMs = parseInt(pm.environment.get('pollDelayMs') || '400', 10);",
                   "const list = pm.response.code === 200 ? pm.response.json() : [];",
-                  "const ok = list.length >= 4 && list[list.length - 1].event === 'maintenance.record.completed';",
+                  "const ok = list.length >= 4 && list[list.length - 1].event === 'completed';",
                   "if (!ok && attempt < maxAttempts) {",
                   "  pm.collectionVariables.set('pollAttempt', String(attempt + 1));",
                   "  setTimeout(() => {}, delayMs);",
                   "  postman.setNextRequest(pm.info.requestName);",
                   "} else {",
                   "  pm.collectionVariables.set('pollAttempt', '0');",
+                  "  if (list.length > 0) pm.collectionVariables.set('recordRequestedAt', list[0].occurredAt);",
                   "  pm.test('Histórico contém os 4 eventos por ordem (requested → started → categorized → completed)', () => {",
                   "    pm.response.to.have.status(200);",
                   "    const types = list.map(e => e.event);",
                   "    pm.expect(types).to.include.ordered.members([",
-                  "      'maintenance.record.requested',",
-                  "      'maintenance.record.started',",
-                  "      'maintenance.record.categorized',",
-                  "      'maintenance.record.completed'",
+                  "      'requested',",
+                  "      'started',",
+                  "      'categorized',",
+                  "      'completed'",
                   "    ]);",
-                  "    pm.collectionVariables.set('recordRequestedAt', list[0].occurredAt);",
-                  "  });",
+                                    "  });",
                   "}"
                 ]
               }

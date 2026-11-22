@@ -15,6 +15,8 @@ public final class MessagingNames {
     public static final String HEADER_ERROR = "x-aisafe-error";
     public static final String HEADER_COMMAND_TYPE = "x-aisafe-command-type";
     public static final String HEADER_EVENT_TYPE = "x-aisafe-event-type";
+    /** Cabeçalho W3C Trace Context propagado da outbox para o RabbitMQ e consumidores (Desenho §6.2, §10). */
+    public static final String HEADER_TRACEPARENT = "traceparent";
 
     private MessagingNames() {}
 

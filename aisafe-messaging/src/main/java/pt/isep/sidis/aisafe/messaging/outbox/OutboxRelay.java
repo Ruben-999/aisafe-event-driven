@@ -1,5 +1,6 @@
 package pt.isep.sidis.aisafe.messaging.outbox;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
@@ -18,6 +19,9 @@ import java.util.concurrent.TimeUnit;
  * Publica as mensagens pendentes da outbox, por ordem, com <i>publisher confirms</i>: só marca uma mensagem como
  * publicada depois de o broker confirmar que a recebeu (e a guardou nas filas quorum). Se o broker não confirmar,
  * pára o lote e tenta outra vez no ciclo seguinte, para não trocar a ordem dos eventos.
+ *
+ * <p>Reinjeta o cabeçalho W3C {@code traceparent} guardado na outbox para manter o trace distribuído contínuo entre o
+ * produtor, o broker RabbitMQ e os consumidores (Desenho §6.2, §10).</p>
  */
 public class OutboxRelay {
 
@@ -27,11 +31,17 @@ public class OutboxRelay {
     private final Outbox outbox;
     private final RabbitTemplate rabbit;
     private final Duration confirmTimeout;
+    private final MeterRegistry meters;
 
     public OutboxRelay(Outbox outbox, RabbitTemplate rabbit, Duration confirmTimeout) {
+        this(outbox, rabbit, confirmTimeout, null);
+    }
+
+    public OutboxRelay(Outbox outbox, RabbitTemplate rabbit, Duration confirmTimeout, MeterRegistry meters) {
         this.outbox = outbox;
         this.rabbit = rabbit;
         this.confirmTimeout = confirmTimeout;
+        this.meters = meters;
     }
 
     /** Chamado periodicamente (ver a auto-configuração). Devolve quantas mensagens publicou. */
@@ -42,6 +52,9 @@ public class OutboxRelay {
                 break;
             }
             outbox.markPublished(entry.seq());
+            if (meters != null) {
+                meters.counter("aisafe.outbox.published", "eventType", entry.type()).increment();
+            }
             published++;
         }
         return published;
@@ -53,14 +66,17 @@ public class OutboxRelay {
     }
 
     private boolean publish(Outbox.Entry entry) {
-        Message message = MessageBuilder.withBody(entry.body().getBytes(StandardCharsets.UTF_8))
+        var builder = MessageBuilder.withBody(entry.body().getBytes(StandardCharsets.UTF_8))
                 .setContentType(MessageProperties.CONTENT_TYPE_JSON)
                 .setContentEncoding(StandardCharsets.UTF_8.name())
                 .setDeliveryMode(MessageDeliveryMode.PERSISTENT)
                 .setMessageId(entry.messageId())
                 .setType(entry.type())
-                .setHeader(MessagingNames.HEADER_EVENT_TYPE, entry.type())
-                .build();
+                .setHeader(MessagingNames.HEADER_EVENT_TYPE, entry.type());
+        if (entry.traceparent() != null && !entry.traceparent().isBlank()) {
+            builder.setHeader(MessagingNames.HEADER_TRACEPARENT, entry.traceparent());
+        }
+        Message message = builder.build();
         CorrelationData correlation = new CorrelationData(entry.messageId());
         try {
             rabbit.send(entry.exchange(), entry.routingKey(), message, correlation);

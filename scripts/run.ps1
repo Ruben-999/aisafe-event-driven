@@ -46,10 +46,10 @@ Get-Content $envFile | Where-Object { $_ -match '^\s*[A-Z_]+=' } | ForEach-Objec
     Set-Item -Path "Env:$($name.Trim())" -Value $value.Trim()
 }
 
-# JDK 21 ou superior (o java no PATH pode ser outro)
+# JDK 21 ou superior (o java no PATH pode ser outro; inclui a pasta .jdks do IntelliJ)
 if (-not $env:JAVA_HOME -or -not (Test-Path (Join-Path $env:JAVA_HOME 'bin/java.exe'))) {
-    $jdk = Get-ChildItem 'C:\Program Files\Eclipse Adoptium', 'C:\Program Files\Java', $env:USERPROFILE -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'jdk-?(2[1-9])' -and (Test-Path (Join-Path $_.FullName 'bin/java.exe')) } |
+    $jdk = Get-ChildItem 'C:\Program Files\Eclipse Adoptium', 'C:\Program Files\Java', (Join-Path $env:USERPROFILE '.jdks'), $env:USERPROFILE -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '(open)?jdk-?(2[1-9])' -and (Test-Path (Join-Path $_.FullName 'bin/java.exe')) } |
         Select-Object -First 1
     if ($jdk) { $env:JAVA_HOME = $jdk.FullName } else { throw 'JDK 21+ não encontrado: define JAVA_HOME.' }
 }

@@ -16,6 +16,7 @@ entidade ou DTO de um serviço vive aqui (Desenho §13). Liga-se sozinha (auto-c
 | `CommandHandler` | tratar um comando na dona (transação com inbox + outbox) | §5.3 |
 | `CommandStatusStore` + `GET /api/v1/commands/{id}` | estado do comando no Redis com TTL | §5.4 |
 | `@ConditionalOnCommandSide` / `@ConditionalOnQuerySide` | beans só num dos lados do CQRS (`aisafe.role`) | §5.2 |
+| Observabilidade (`traceparent` + Micrometer) | guarda e reinjeta W3C `traceparent` na outbox → AMQP; métricas `aisafe.outbox.*` e `aisafe.events.processed` | §10 |
 
 ## Configuração mínima de um serviço
 

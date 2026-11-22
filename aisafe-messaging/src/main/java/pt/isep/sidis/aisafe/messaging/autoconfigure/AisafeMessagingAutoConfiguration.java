@@ -208,9 +208,11 @@ public class AisafeMessagingAutoConfiguration {
     @ConditionalOnProperty(prefix = "aisafe.messaging", name = "listeners-enabled", matchIfMissing = true)
     SimpleMessageListenerContainer aisafeEventsContainer(ConnectionFactory connectionFactory,
                                                          ObjectProvider<EventHandler> handlers, ObjectMapper json,
-                                                         RabbitTemplate rabbitTemplate, MessagingProperties props) {
+                                                         RabbitTemplate rabbitTemplate, MessagingProperties props,
+                                                         ObjectProvider<io.micrometer.core.instrument.MeterRegistry> meters) {
         List<EventHandler> list = handlers.orderedStream().toList();
-        EventDispatcher dispatcher = new EventDispatcher(list, json, rabbitTemplate, props.instanceId(), props.maxAttempts());
+        EventDispatcher dispatcher = new EventDispatcher(list, json, rabbitTemplate, props.instanceId(),
+                props.maxAttempts(), meters.getIfAvailable());
         SimpleMessageListenerContainer container = container(connectionFactory, MessagingNames.eventsQueue(props.instanceId()));
         container.setMessageListener(dispatcher);
         container.setAutoStartup(!list.isEmpty());

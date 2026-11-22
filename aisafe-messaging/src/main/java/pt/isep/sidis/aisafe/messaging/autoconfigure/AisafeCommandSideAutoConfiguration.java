@@ -95,13 +95,23 @@ public class AisafeCommandSideAutoConfiguration {
 
     @Bean
     EventPublisher aisafeEventPublisher(Outbox outbox, ObjectMapper json, Clock clock,
-                                        MessagingProperties props) {
-        return new EventPublisher(outbox, json, clock, props.instanceId());
+                                        MessagingProperties props,
+                                        ObjectProvider<io.micrometer.tracing.Tracer> tracer,
+                                        ObjectProvider<io.micrometer.tracing.propagation.Propagator> propagator) {
+        return new EventPublisher(outbox, json, clock, props.instanceId(),
+                tracer.getIfAvailable(), propagator.getIfAvailable());
     }
 
     @Bean
-    OutboxRelay aisafeOutboxRelay(Outbox outbox, RabbitTemplate rabbitTemplate) {
-        return new OutboxRelay(outbox, rabbitTemplate, java.time.Duration.ofSeconds(5));
+    OutboxRelay aisafeOutboxRelay(Outbox outbox, RabbitTemplate rabbitTemplate,
+                                  ObjectProvider<io.micrometer.core.instrument.MeterRegistry> meters) {
+        io.micrometer.core.instrument.MeterRegistry registry = meters.getIfAvailable();
+        if (registry != null) {
+            io.micrometer.core.instrument.Gauge.builder("aisafe.outbox.pending", outbox, Outbox::countPending)
+                    .description("Number of unpublished domain events waiting in the transactional outbox")
+                    .register(registry);
+        }
+        return new OutboxRelay(outbox, rabbitTemplate, java.time.Duration.ofSeconds(5), registry);
     }
 
 

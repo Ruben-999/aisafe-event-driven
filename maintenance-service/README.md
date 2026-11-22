@@ -7,7 +7,7 @@ Templates e registos de manutenção (US115–US119, US217–US222). Dois padrõ
   (`maintenance_events`, PostgreSQL), com **concorrência otimista** (`UNIQUE(aggregate_id, version)`) e **snapshots**
   de 20 em 20 eventos. Histórico completo: `GET /api/v1/maintenance-records/{id}/history`; estado num instante
   passado: `GET /api/v1/maintenance-records/{id}?at=2026-11-17T10:00:00Z`.
-- **Saga por coreografia** com o Aircraft (sem orquestrador): ver [`docs/SD-saga-manutencao-eventos.puml`](docs/SD-saga-manutencao-eventos.puml)
+- **Saga por coreografia** com o Aircraft (sem orquestrador): ver [`docs/SD-saga-manutencao-eventos.png`](docs/SD-saga-manutencao-eventos.png) ([fonte](docs/SD-saga-manutencao-eventos.puml))
   e o Desenho §6.6. Abrir responde **201 com o registo REQUESTED**; o Aircraft responde por evento → ONGOING, ou
   CANCELLED (recusa ou 30 s sem resposta — compensação). Concluir não precisa de compensação (*holds* no Aircraft).
 
@@ -48,9 +48,9 @@ Abrir e concluir uma manutenção são **Sagas com compensação**: o registo vi
 Aircraft, sem transação comum.
 
 - Decisões de desenho: [`docs/Decisoes.md`](docs/Decisoes.md)
-- Modelo de domínio: [`docs/Maintenance-DM.puml`](docs/Maintenance-DM.puml)
-- Sequências (C4+1): [`docs/SD-saga-criar-registo.puml`](docs/SD-saga-criar-registo.puml),
-  [`docs/SD-saga-concluir.puml`](docs/SD-saga-concluir.puml), [`docs/SD-alertas.puml`](docs/SD-alertas.puml)
+- Modelo de domínio: [`docs/Maintenance-DM.png`](docs/Maintenance-DM.png) ([fonte](docs/Maintenance-DM.puml))
+- Sequências (C4+1): [`docs/SD-saga-criar-registo.png`](docs/SD-saga-criar-registo.png) ([fonte](docs/SD-saga-criar-registo.puml)),
+  [`docs/SD-saga-concluir.png`](docs/SD-saga-concluir.png) ([fonte](docs/SD-saga-concluir.puml)), [`docs/SD-alertas.png`](docs/SD-alertas.png) ([fonte](docs/SD-alertas.puml))
 - Contratos com os outros componentes: [`../docs/Contratos-API.md`](../docs/Contratos-API.md) §1 e §5
 
 ## Arquitetura interna (DDD)

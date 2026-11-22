@@ -34,8 +34,8 @@ reencaminhado entre réplicas. Criar um voo valida a aeronave no Aircraft, a rot
 Airports, e verifica a sobreposição de horários em **todos** os shards.
 
 - Decisões de desenho: [`docs/Decisoes.md`](docs/Decisoes.md)
-- Modelo de domínio: [`docs/FlightOps-DM.puml`](docs/FlightOps-DM.puml)
-- Sequências: [`docs/SD-criar-voo.puml`](docs/SD-criar-voo.puml), [`docs/SD-stats.puml`](docs/SD-stats.puml)
+- Modelo de domínio: [`docs/FlightOps-DM.png`](docs/FlightOps-DM.png) ([fonte](docs/FlightOps-DM.puml))
+- Sequências: [`docs/SD-criar-voo.png`](docs/SD-criar-voo.png) ([fonte](docs/SD-criar-voo.puml)), [`docs/SD-stats.png`](docs/SD-stats.png) ([fonte](docs/SD-stats.puml))
 - Contratos com os outros componentes: [`../docs/Contratos-API.md`](../docs/Contratos-API.md) §4
 
 ## Arquitetura interna (DDD)

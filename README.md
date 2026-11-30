@@ -1,123 +1,90 @@
-# AISafe — Assignment 2 (Sistemas Distribuídos, LETI/ISEP 2026/27)
+# AISafe — Event-Driven Microservices
 
-Evolução do sistema distribuído **AISafe Flight Management System** (do Assignment 1 síncrono) para uma arquitetura
-**assíncrona e orientada a eventos** com **CQRS**, **AMQP (cluster RabbitMQ)**, **Database-per-Instance** (PostgreSQL +
-MongoDB + Redis), **Event Sourcing**, **Saga por coreografia**, **Pact**, **Postman E2E** e **Observabilidade**
-(OpenTelemetry/Jaeger + Prometheus + Grafana).
+The **AISafe Flight Management System** rebuilt on an **asynchronous, event-driven architecture**: 6 Spring Boot
+microservices that talk to each other **only through AMQP** (a 3-node RabbitMQ cluster), with **CQRS**, **Event
+Sourcing**, a **choreographed Saga**, a **transactional outbox/inbox** and full **observability**.
 
----
+> Team project (3 students) for the Distributed Systems course (SIDIS) of the Telecommunications and Computer
+> Engineering degree at ISEP, 2026/27. It evolves the synchronous REST version,
+> **[aisafe-sync-microservices](https://github.com/Ruben-999/aisafe-sync-microservices)**: *"services used to ask each
+> other at request time; now each service publishes what happens to it and the others keep their own view of the
+> data."*
+> The detailed documentation in `docs/` is in Portuguese.
 
-## Arquitetura em resumo
+## Architecture
 
-- **6 microserviços Spring Boot 4 / Java 21**, cada um com **≥ 2 instâncias** (14 processos JVM no total):
-  - `auth-service` (`8011`, `8012`) — utilizadores, login e JWT; replicação assíncrona via `auth.user.changed` (Outbox/Inbox + *Last-Writer-Wins*).
-  - `aircraft-service` (`8021`, `8022`) — modelos e aeronaves (CQRS + participante da Saga de manutenção + projeções de rotas/voos para US203/US204/US206).
-  - `airports-service` (`8031`, `8032`) — aeroportos, pistas e certificações (CQRS + cópia local de modelos + projeção de rotas para US210).
-  - `routes-service` (`8041`, `8042`) — rotas e rede (CQRS + ID determinístico `UUID("route:ORIG-DEST")` + cópia local de aeroportos + projeção de voos para US214).
-  - `maintenance-service` (`8051`, `8052`) — templates e registos com **Event Sourcing** (event store, snapshots, `/history`, `?at=`), **Saga por coreografia** com o Aircraft e alertas US222 em cache Redis.
-  - `flight-operations-service` — **CQRS em processos separados**:
-    - Escrita: `flightops-cmd-r1/r2` (`8061`, `8062`) — só PostgreSQL (com cópias locais de Aircraft, Airports e Routes).
-    - Leitura: `flightops-qry-r1/r2` (`8063`, `8064`) — só MongoDB + Redis.
-- **Biblioteca partilhada de infraestrutura** (`aisafe-messaging`): apenas infraestrutura (zero domínio) — `EventEnvelope`, Transactional Outbox + `OutboxRelay` (*publisher confirms*), `Inbox` idempotente, `CommandGateway`/`CommandDispatcher` (*request-reply* com timeout → `202 Accepted`), retry por TTL + DLQ (*parking lot*), replay da outbox, propagação W3C `traceparent` e métricas Micrometer.
-- **Comunicação:** externa em **HTTP REST** (`/api/v1/...`, OpenAPI/Swagger UI); entre serviços **exclusivamente AMQP** sobre um **cluster RabbitMQ de 3 nós** com *quorum queues* (Raft).
-- **Database-per-Instance:** cada instância de cada serviço tem as suas próprias bases de dados em contentores dedicados (`pg-<svc>-rN`, `mongo-<svc>-rN`, `redis-<svc>-rN`).
+![C4 container diagram](docs/arquitetura/C4-L2-contentores.png)
 
----
+- **6 microservices, 2 instances each** (14 JVMs): Auth, Aircraft, Airports, Routes, Maintenance and Flight
+  Operations. External clients use **REST** (`/api/v1/...`, OpenAPI); service-to-service communication is **AMQP only**.
+- **Database per instance** — every instance has its own PostgreSQL (write model, outbox, inbox), MongoDB (read
+  model) and Redis (cache for the expensive queries).
+- **RabbitMQ cluster (3 nodes) with quorum queues** (Raft), so the broker is not a single point of failure.
 
-## Pré-requisitos
+## Patterns implemented
 
-- **JDK 21+** (ex.: OpenJDK 21 ou 23; o `scripts/run.ps1` deteta automaticamente `JAVA_HOME`, `Eclipse Adoptium`, `Program Files\Java` e `%USERPROFILE%\.jdks`).
-- **Docker Desktop** (ou Docker Engine com `docker compose` v2) em execução.
-- **Postman** (ou Node.js / `npx newman`) para executar a suite de testes de integração E2E.
+- **CQRS** — writes go to PostgreSQL, reads are served from denormalized MongoDB projections that are updated **only
+  through events**. The read/write split is a deployment decision: Flight Operations runs command and query sides as
+  **separate processes** (`AISAFE_ROLE=command|query`), the other services run both in one process.
+- **Single-writer partitioning** — each aggregate has an owner instance (hash of its key); commands are routed to the
+  owner through the broker (**request-reply** with timeout → `202 Accepted` + command status endpoint), so accepted
+  writes are never lost when the owner is down.
+- **Transactional Outbox + idempotent Inbox** — events are stored in the same transaction as the state change and
+  published with publisher confirms; consumers deduplicate by `eventId` → effectively-once processing.
+  `aggregateVersion` keeps projections from regressing on out-of-order events.
+- **Event Sourcing** for maintenance records — append-only event store with optimistic concurrency, snapshots,
+  full history and point-in-time queries (`?at=`).
+- **Choreographed Saga** between Maintenance and Aircraft, with timeouts and compensating events.
+- **Retry with delay and dead-letter queues** (parking lot) so a poison message never blocks a queue.
+- **Local reference copies** built from events replace the synchronous calls between services of the first version.
+- **`/api/v2/unicorns`** — a read-only projection fed by events from three bounded contexts (example of API evolution
+  without breaking `v1`).
 
----
+## Observability and testing
 
-## Instruções de Deployment (passo a passo)
+- **Distributed tracing** with OpenTelemetry → **Jaeger**; the W3C `traceparent` travels in AMQP headers, so one
+  request can be followed across the broker and several services.
+- **Metrics** with Micrometer → **Prometheus** → **Grafana** (provisioned dashboard: queue depth, DLQ, projection lag,
+  latency and errors per service).
+- **Testing** — ~180 unit and integration tests with **Testcontainers** (real RabbitMQ, PostgreSQL, MongoDB, Redis),
+  **Pact** message contracts between producers and consumers, and an end-to-end **Postman** collection.
 
-### 1. Configurar variáveis de ambiente da infraestrutura (uma vez)
+## Tech stack
+
+Java 21 · Spring Boot 4 · RabbitMQ (AMQP 0-9-1) · PostgreSQL · MongoDB · Redis · OpenTelemetry · Jaeger · Prometheus ·
+Grafana · Testcontainers · Pact · Docker Compose · Postman
+
+## Running locally
+
+Requirements: JDK 21, Docker Desktop (the full system needs a fair amount of RAM).
+
 ```powershell
-Copy-Item infra/.env.example infra/.env
-```
-> O ficheiro `infra/.env` não é versionado em Git; os valores de `.env.example` funcionam imediatamente para desenvolvimento e demonstração local.
-
-### 2. Arrancar o sistema completo (infraestrutura + observabilidade + 14 instâncias)
-```powershell
-.\scripts\deploy.ps1 -WithObservability
-```
-O script `deploy.ps1`:
-1. Arranca no Docker Compose (projeto `aisafe-a2`, contentores `a2-*`) o cluster RabbitMQ de 3 nós, todas as bases de dados dedicadas por instância (12 PostgreSQL, 10 MongoDB, 10 Redis) e o stack de observabilidade (Jaeger, Prometheus e Grafana).
-2. Compila todos os módulos com `.\mvnw.cmd package -DskipTests`.
-3. Arranca as 14 instâncias JVM (uma janela por instância), aguarda `/actuator/health` ficar `UP` e executa automaticamente `POST /api/v1/admin/events/replay` para sincronizar todos os *seeds* e projeções iniciais.
-
-#### Opções úteis de deployment
-```powershell
-# Arrancar apenas um subconjunto de serviços (poupa RAM)
-.\scripts\deploy.ps1 -Services auth,aircraft,maintenance
-
-# Arrancar uma instância isolada (PowerShell / Bash)
-.\scripts\run.ps1 -Service aircraft -Replica 1 -NoBuild
-.\scripts\run.ps1 -Service flightops -Replica 1 -Role command -NoBuild
-.\scripts\run.ps1 -Service flightops -Replica 1 -Role query -NoBuild
-./scripts/run.sh aircraft 1
-
-# Parar todas as instâncias JVM e contentores Docker
+Copy-Item infra/.env.example infra/.env        # local configuration (not versioned)
+.\scripts\deploy.ps1 -WithObservability        # broker, databases, observability and the 14 instances
+.\scripts\deploy.ps1 -Services auth,aircraft,maintenance   # or just a subset
 .\scripts\deploy.ps1 -Stop
 ```
 
----
-
-## Mapa de Portas e Interfaces
-
-| Serviço / Ferramenta | Instâncias HTTP | PostgreSQL | MongoDB | Redis | Swagger UI |
-|---|---|---|---|---|---|
-| **Auth** | `8011` (`r1`), `8012` (`r2`) | `5411`, `5412` | — | — | `http://localhost:8011/swagger-ui.html` |
-| **Aircraft** | `8021` (`r1`), `8022` (`r2`) | `5421`, `5422` | `27021`, `27022` | `6321`, `6322` | `http://localhost:8021/swagger-ui.html` |
-| **Airports** | `8031` (`r1`), `8032` (`r2`) | `5431`, `5432` | `27031`, `27032` | `6331`, `6332` | `http://localhost:8031/swagger-ui.html` |
-| **Routes** | `8041` (`r1`), `8042` (`r2`) | `5441`, `5442` | `27041`, `27042` | `6341`, `6342` | `http://localhost:8041/swagger-ui.html` |
-| **Maintenance** | `8051` (`r1`), `8052` (`r2`) | `5451`, `5452` | `27051`, `27052` | `6351`, `6352` | `http://localhost:8051/swagger-ui.html` |
-| **Flight Ops (`cmd`)** | `8061` (`r1`), `8062` (`r2`) | `5461`, `5462` | — | — | `http://localhost:8061/swagger-ui.html` |
-| **Flight Ops (`qry`)** | `8063` (`r1`), `8064` (`r2`) | — | `27061`, `27062` | `6361`, `6362` | `http://localhost:8063/swagger-ui.html` |
-
-### Consolas de Infraestrutura e Observabilidade
-- **RabbitMQ Management UI:** `http://localhost:15672` (`aisafe` / `aisafe-dev`; nós 2 e 3 em `15673`, `15674`)
-- **Grafana (dashboard pré-provisionado *AISafe A2*):** `http://localhost:3000` (acesso anónimo Admin)
-- **Jaeger (tracing distribuído OpenTelemetry):** `http://localhost:16686`
-- **Prometheus (métricas `/actuator/prometheus` + RabbitMQ):** `http://localhost:9090`
-
----
-
-## Testes
-
-### 1. Build e testes automatizados (unitários + Pact + Testcontainers)
-Com o **Docker Desktop** a correr (necessário para os testes de integração com Testcontainers):
-```powershell
-.\mvnw.cmd verify
-```
-Apenas testes unitários e de contrato **Pact** (sem Docker):
-```powershell
-.\mvnw.cmd test '-Dtest=!*IntegrationTest' '-Dsurefire.failIfNoSpecifiedTests=false'
-.\mvnw.cmd -pl auth-service -am test '-Dtest=AuthApiIntegrationTest'
-```
-
-### 2. Testes de integração ponta-a-ponta (Postman / Newman)
-Com o sistema a correr (`.\scripts\deploy.ps1 -WithObservability`):
-- **Postman UI:** importar [`postman/AISafe-A2.postman_collection.json`](postman/AISafe-A2.postman_collection.json) e
-  [`postman/AISafe-A2.postman_environment.json`](postman/AISafe-A2.postman_environment.json) e executar no **Collection Runner**.
-- **CLI (Newman):** ver comandos completos em [`postman/README.md`](postman/README.md).
-
----
-
-## Documentação
-
-| Documento | Conteúdo |
+| Console | URL |
 |---|---|
-| [`docs/SISDIS-2026-2027-P2.pdf`](docs/SISDIS-2026-2027-P2.pdf) | Enunciado oficial do Assignment 2 |
-| [`docs/Desenho-Arquitetura.md`](docs/Desenho-Arquitetura.md) | Arquitetura global, requisitos → implementação, tecnologias e divisão do trabalho |
-| [`docs/Decisoes-e-Alternativas.md`](docs/Decisoes-e-Alternativas.md) | Modelo de consistência (CAP), padrões de comunicação e discussão de alternativas |
-| [`docs/Tolerancia-a-Falhas.md`](docs/Tolerancia-a-Falhas.md) | Guião passo-a-passo dos 11 cenários de tolerância a falhas |
-| [`docs/Eventos.md`](docs/Eventos.md) | Catálogo completo de eventos, comandos e envelopes AMQP |
-| [`docs/arquitetura/README.md`](docs/arquitetura/README.md) | Diagramas **C4 (L1–L3)** e **4+1** (PlantUML) |
-| [`contracts/pacts/README.md`](contracts/pacts/README.md) | Contratos de eventos Pact (consumidores e produtores) |
-| [`postman/README.md`](postman/README.md) | Guia da coleção Postman E2E |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Regras de Git, branches e Conventional Commits |
-| READMEs por módulo | [`aisafe-messaging`](aisafe-messaging/README.md) · [`auth`](auth-service/README.md) · [`aircraft`](aircraft-service/README.md) · [`airports`](airports-service/README.md) · [`routes`](routes-service/README.md) · [`maintenance`](maintenance-service/README.md) · [`flight-operations`](flight-operations-service/README.md) |
+| Swagger UI (e.g. Aircraft r1) | http://localhost:8021/swagger-ui.html |
+| RabbitMQ management | http://localhost:15672 |
+| Grafana | http://localhost:3000 |
+| Jaeger | http://localhost:16686 |
+
+Tests: `.\mvnw.cmd verify` (Docker required for Testcontainers). Postman: [`postman/README.md`](postman/README.md).
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/Desenho-Arquitetura.md`](docs/Desenho-Arquitetura.md) | Architecture design and the reasoning behind each technology |
+| [`docs/Decisoes-e-Alternativas.md`](docs/Decisoes-e-Alternativas.md) | Consistency model (CAP), communication patterns and alternatives considered |
+| [`docs/Eventos.md`](docs/Eventos.md) | Event and command catalogue, message envelope |
+| [`docs/Tolerancia-a-Falhas.md`](docs/Tolerancia-a-Falhas.md) | Step-by-step fault-tolerance scenarios |
+| [`docs/arquitetura/`](docs/arquitetura/README.md) | C4 (L1–L3) and 4+1 diagrams (PlantUML) |
+
+## Roadmap
+
+Being extended into a production-ready deployment: **Kubernetes**, **Keycloak** (OAuth2/OIDC), resilience patterns
+with **Resilience4j** and **canary releases**.

@@ -65,7 +65,7 @@ contexts (DDD), as validações das regras de negócio, os DTOs, a segurança JW
 | JWT (HS256, validado localmente) | **Mantém-se** |
 | Esquema de portas `80Nx` / `54Nx` | Mantém-se e estende-se (§4.2) |
 
-O monólito PSOFT continua a ser referência só de leitura no repositório do A1 (`psoft-monolith/`).
+O monólito original serviu só de referência de leitura (não incluído nos repositórios públicos).
 
 ---
 
